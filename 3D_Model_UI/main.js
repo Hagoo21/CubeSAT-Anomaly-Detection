@@ -1,0 +1,1287 @@
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+// ─── Scene Setup ───────────────────────────────────────────────────────────────
+
+const container = document.getElementById("canvas-container");
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(container.clientWidth, container.clientHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.4;
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x2c3e50);
+scene.fog = new THREE.Fog(0x2c3e50, 10, 25);
+
+const camera = new THREE.PerspectiveCamera(
+  45,
+  container.clientWidth / container.clientHeight,
+  0.1,
+  100
+);
+camera.position.set(2.2, 1.8, 2.2);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.minDistance = 1.2;
+controls.maxDistance = 6;
+controls.target.set(0, 0.45, 0);
+controls.update();
+
+// ─── Lighting ──────────────────────────────────────────────────────────────────
+
+scene.add(new THREE.AmbientLight(0x8899aa, 0.8));
+
+const spotLight = new THREE.SpotLight(0xffffff, 25);
+spotLight.position.set(3, 5, 2);
+spotLight.castShadow = true;
+spotLight.shadow.mapSize.set(1024, 1024);
+spotLight.shadow.bias = -0.001;
+spotLight.angle = Math.PI / 5;
+spotLight.penumbra = 0.5;
+scene.add(spotLight);
+
+const fillLight = new THREE.DirectionalLight(0x6688aa, 0.5);
+fillLight.position.set(-2, 2, -1);
+scene.add(fillLight);
+
+const backLight = new THREE.DirectionalLight(0x445566, 0.3);
+backLight.position.set(0, 1, -3);
+scene.add(backLight);
+
+// ─── Ground ────────────────────────────────────────────────────────────────────
+
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(15, 15),
+  new THREE.MeshStandardMaterial({ color: 0x354050, roughness: 0.9 })
+);
+ground.rotation.x = -Math.PI / 2;
+ground.position.y = -0.01;
+ground.receiveShadow = true;
+scene.add(ground);
+
+const grid = new THREE.GridHelper(6, 20, 0x3d5060, 0x3d5060);
+grid.material.opacity = 0.3;
+grid.material.transparent = true;
+scene.add(grid);
+
+// ─── ESAT Model (matched to reference photos) ─────────────────────────────────
+
+const SIZE = 1.0;   // CubeSat is ~1 unit in scene
+const HALF = SIZE / 2;
+const RAIL = 0.04;  // Rail cross-section width
+const RAIL_H = RAIL;
+
+const esatGroup = new THREE.Group();
+scene.add(esatGroup);
+
+// ── Materials ──
+
+const aluminumMat = new THREE.MeshStandardMaterial({
+  color: 0xcccdd0, metalness: 0.85, roughness: 0.2,
+});
+const aluminumDark = new THREE.MeshStandardMaterial({
+  color: 0xa8aab0, metalness: 0.7, roughness: 0.3,
+});
+const pcbGreenMat = new THREE.MeshStandardMaterial({
+  color: 0x1a7a32, metalness: 0.05, roughness: 0.65,
+  side: THREE.DoubleSide,
+});
+const pcbDarkGreenMat = new THREE.MeshStandardMaterial({
+  color: 0x0f5c22, metalness: 0.05, roughness: 0.7,
+  side: THREE.DoubleSide,
+});
+const wheelMat = new THREE.MeshStandardMaterial({
+  color: 0xc0c2c8, metalness: 0.92, roughness: 0.1,
+});
+const blackMat = new THREE.MeshStandardMaterial({
+  color: 0x1a1a1e, metalness: 0.2, roughness: 0.6,
+});
+const chipBlackMat = new THREE.MeshStandardMaterial({
+  color: 0x1e1e22, metalness: 0.4, roughness: 0.4,
+});
+const chipSilverMat = new THREE.MeshStandardMaterial({
+  color: 0x999a9e, metalness: 0.7, roughness: 0.3,
+});
+const connWhiteMat = new THREE.MeshStandardMaterial({
+  color: 0xe8e8e8, metalness: 0.1, roughness: 0.5,
+});
+const connBlackMat = new THREE.MeshStandardMaterial({
+  color: 0x222225, metalness: 0.3, roughness: 0.4,
+});
+const goldMat = new THREE.MeshStandardMaterial({
+  color: 0xc8a832, metalness: 0.8, roughness: 0.3,
+});
+
+// ── Frame Rails (aluminum skeleton) ──
+
+// 4 vertical corner rails
+const vRailGeo = new THREE.BoxGeometry(RAIL, SIZE, RAIL);
+const corners = [
+  [-HALF + RAIL/2, HALF, -HALF + RAIL/2],
+  [ HALF - RAIL/2, HALF, -HALF + RAIL/2],
+  [-HALF + RAIL/2, HALF,  HALF - RAIL/2],
+  [ HALF - RAIL/2, HALF,  HALF - RAIL/2],
+];
+for (const [x, y, z] of corners) {
+  const rail = new THREE.Mesh(vRailGeo, aluminumMat);
+  rail.position.set(x, y, z);
+  rail.castShadow = true;
+  esatGroup.add(rail);
+}
+
+// Horizontal rails (top and bottom)
+const hRailX = new THREE.BoxGeometry(SIZE - RAIL * 2, RAIL_H, RAIL);
+const hRailZ = new THREE.BoxGeometry(RAIL, RAIL_H, SIZE - RAIL * 2);
+for (const y of [RAIL_H / 2, SIZE - RAIL_H / 2]) {
+  for (const z of [-HALF + RAIL/2, HALF - RAIL/2]) {
+    const r = new THREE.Mesh(hRailX, aluminumMat);
+    r.position.set(0, y, z);
+    r.castShadow = true;
+    esatGroup.add(r);
+  }
+  for (const x of [-HALF + RAIL/2, HALF - RAIL/2]) {
+    const r = new THREE.Mesh(hRailZ, aluminumMat);
+    r.position.set(x, y, 0);
+    r.castShadow = true;
+    esatGroup.add(r);
+  }
+}
+
+// Corner screws (small cylinders at frame corners, visible in photos)
+const screwGeo = new THREE.CylinderGeometry(0.015, 0.015, 0.01, 8);
+const screwMat = new THREE.MeshStandardMaterial({ color: 0x888890, metalness: 0.9, roughness: 0.2 });
+for (const [x, _, z] of corners) {
+  for (const y of [0.005, SIZE - 0.005]) {
+    const screw = new THREE.Mesh(screwGeo, screwMat);
+    screw.position.set(x, y, z);
+    esatGroup.add(screw);
+  }
+}
+
+// ── Side Panels (from reference photos) ──
+// Two adjacent faces: solar panels (dark blue, opaque)
+// Other two faces: glass/acrylic panels (transparent, see internals)
+
+const panelThick = 0.008;
+const panelInset = RAIL; // inset from outer edge to sit inside rails
+const panelH = SIZE - RAIL * 2;
+const panelW = SIZE - RAIL * 2;
+
+// Solar panel material — dark blue/black with slight sheen
+const solarPanelMat = new THREE.MeshStandardMaterial({
+  color: 0x101828,
+  metalness: 0.4,
+  roughness: 0.35,
+});
+
+// Glass panel material — transparent with slight tint
+const glassPanelMat = new THREE.MeshStandardMaterial({
+  color: 0xc8dde8,
+  metalness: 0.05,
+  roughness: 0.05,
+  transparent: true,
+  opacity: 0.18,
+  side: THREE.DoubleSide,
+});
+
+// Glass edge highlight (subtle frame around glass)
+const glassEdgeMat = new THREE.MeshStandardMaterial({
+  color: 0xb0b8c0,
+  metalness: 0.6,
+  roughness: 0.3,
+});
+
+// --- Solar Panel 1: Right face (+X) ---
+const solarGeoX = new THREE.BoxGeometry(panelThick, panelH, panelW);
+const solar1 = new THREE.Mesh(solarGeoX, solarPanelMat);
+solar1.position.set(HALF - panelInset + panelThick / 2, SIZE / 2, 0);
+solar1.castShadow = true;
+esatGroup.add(solar1);
+
+// Solar cell grid lines on right face
+const gridLineMat = new THREE.MeshStandardMaterial({
+  color: 0x2a3a55,
+  metalness: 0.3,
+  roughness: 0.4,
+});
+// Horizontal grid lines
+for (let i = 1; i < 6; i++) {
+  const line = new THREE.Mesh(
+    new THREE.BoxGeometry(panelThick + 0.001, 0.004, panelW * 0.92),
+    gridLineMat
+  );
+  line.position.set(
+    HALF - panelInset + panelThick / 2 + 0.001,
+    RAIL + (i / 6) * panelH,
+    0
+  );
+  esatGroup.add(line);
+}
+// Vertical grid lines
+for (let i = 1; i < 4; i++) {
+  const line = new THREE.Mesh(
+    new THREE.BoxGeometry(panelThick + 0.001, panelH * 0.92, 0.004),
+    gridLineMat
+  );
+  line.position.set(
+    HALF - panelInset + panelThick / 2 + 0.001,
+    SIZE / 2,
+    -panelW / 2 + (i / 4) * panelW
+  );
+  esatGroup.add(line);
+}
+
+// --- Solar Panel 2: Front face (-Z), adjacent to right ---
+const solarGeoZ = new THREE.BoxGeometry(panelW, panelH, panelThick);
+const solar2 = new THREE.Mesh(solarGeoZ, solarPanelMat);
+solar2.position.set(0, SIZE / 2, -HALF + panelInset - panelThick / 2);
+solar2.castShadow = true;
+esatGroup.add(solar2);
+
+// Solar cell grid lines on front face
+for (let i = 1; i < 6; i++) {
+  const line = new THREE.Mesh(
+    new THREE.BoxGeometry(panelW * 0.92, 0.004, panelThick + 0.001),
+    gridLineMat
+  );
+  line.position.set(
+    0,
+    RAIL + (i / 6) * panelH,
+    -HALF + panelInset - panelThick / 2 - 0.001
+  );
+  esatGroup.add(line);
+}
+for (let i = 1; i < 4; i++) {
+  const line = new THREE.Mesh(
+    new THREE.BoxGeometry(0.004, panelH * 0.92, panelThick + 0.001),
+    gridLineMat
+  );
+  line.position.set(
+    -panelW / 2 + (i / 4) * panelW,
+    SIZE / 2,
+    -HALF + panelInset - panelThick / 2 - 0.001
+  );
+  esatGroup.add(line);
+}
+
+// --- Glass Panel 1: Left face (-X) ---
+const glassGeoX = new THREE.BoxGeometry(panelThick, panelH, panelW);
+const glass1 = new THREE.Mesh(glassGeoX, glassPanelMat);
+glass1.position.set(-HALF + panelInset - panelThick / 2, SIZE / 2, 0);
+esatGroup.add(glass1);
+
+// Thin aluminum edge frame around left glass
+const edgeW = 0.012;
+const edgeGeoH = new THREE.BoxGeometry(panelThick + 0.002, edgeW, panelW);
+const edgeGeoV = new THREE.BoxGeometry(panelThick + 0.002, panelH, edgeW);
+for (const yOff of [RAIL + edgeW / 2, SIZE - RAIL - edgeW / 2]) {
+  const edge = new THREE.Mesh(edgeGeoH, glassEdgeMat);
+  edge.position.set(-HALF + panelInset - panelThick / 2, yOff, 0);
+  esatGroup.add(edge);
+}
+for (const zOff of [-panelW / 2 + edgeW / 2, panelW / 2 - edgeW / 2]) {
+  const edge = new THREE.Mesh(edgeGeoV, glassEdgeMat);
+  edge.position.set(-HALF + panelInset - panelThick / 2, SIZE / 2, zOff);
+  esatGroup.add(edge);
+}
+
+// --- Glass Panel 2: Back face (+Z) ---
+const glassGeoZ = new THREE.BoxGeometry(panelW, panelH, panelThick);
+const glass2 = new THREE.Mesh(glassGeoZ, glassPanelMat);
+glass2.position.set(0, SIZE / 2, HALF - panelInset + panelThick / 2);
+esatGroup.add(glass2);
+
+// Thin aluminum edge frame around back glass
+const edgeGeoH2 = new THREE.BoxGeometry(panelW, edgeW, panelThick + 0.002);
+const edgeGeoV2 = new THREE.BoxGeometry(edgeW, panelH, panelThick + 0.002);
+for (const yOff of [RAIL + edgeW / 2, SIZE - RAIL - edgeW / 2]) {
+  const edge = new THREE.Mesh(edgeGeoH2, glassEdgeMat);
+  edge.position.set(0, yOff, HALF - panelInset + panelThick / 2);
+  esatGroup.add(edge);
+}
+for (const xOff of [-panelW / 2 + edgeW / 2, panelW / 2 - edgeW / 2]) {
+  const edge = new THREE.Mesh(edgeGeoV2, glassEdgeMat);
+  edge.position.set(xOff, SIZE / 2, HALF - panelInset + panelThick / 2);
+  esatGroup.add(edge);
+}
+
+// ── PCB Boards ──
+// Bottom to top: BM, EPS, OBC, ADCS
+
+const pcbThick = 0.012;
+const pcbW = SIZE * 0.88;
+const pcbGeo = new THREE.BoxGeometry(pcbW, pcbThick, pcbW);
+
+// Board heights (inside the frame)
+const boardY = {
+  bm:   RAIL_H + 0.02,
+  eps:  RAIL_H + 0.02 + SIZE * 0.2,
+  obc:  RAIL_H + 0.02 + SIZE * 0.42,
+  adcs: RAIL_H + 0.02 + SIZE * 0.64,
+};
+
+// --- BM Board (bottom) ---
+const bmBoard = new THREE.Mesh(pcbGeo, pcbGreenMat);
+bmBoard.position.set(0, boardY.bm, 0);
+bmBoard.castShadow = true;
+esatGroup.add(bmBoard);
+
+// BM: Two SMA/coax connectors (white cylinders with gold center, visible in photo)
+const smaBaseGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.025, 12);
+const smaGoldGeo = new THREE.CylinderGeometry(0.006, 0.006, 0.03, 8);
+for (const xOff of [0.12, 0.22]) {
+  const base = new THREE.Mesh(smaBaseGeo, connWhiteMat);
+  base.position.set(xOff, boardY.bm + 0.02, -pcbW * 0.35);
+  esatGroup.add(base);
+  const pin = new THREE.Mesh(smaGoldGeo, goldMat);
+  pin.position.set(xOff, boardY.bm + 0.03, -pcbW * 0.35);
+  esatGroup.add(pin);
+}
+
+// BM: Large black header connector strip along bottom edge
+const bmHeaderGeo = new THREE.BoxGeometry(pcbW * 0.8, 0.025, 0.04);
+const bmHeader = new THREE.Mesh(bmHeaderGeo, connBlackMat);
+bmHeader.position.set(0, boardY.bm + 0.018, pcbW * 0.4);
+esatGroup.add(bmHeader);
+
+// BM: Small ICs
+for (const pos of [[-0.1, 0.05], [0.05, 0.1], [-0.15, -0.1]]) {
+  const ic = new THREE.Mesh(
+    new THREE.BoxGeometry(0.05, 0.01, 0.04),
+    chipBlackMat
+  );
+  ic.position.set(pos[0], boardY.bm + pcbThick / 2 + 0.005, pos[1]);
+  esatGroup.add(ic);
+}
+
+// --- EPS Board ---
+const epsBoard = new THREE.Mesh(pcbGeo, pcbGreenMat);
+epsBoard.position.set(0, boardY.eps, 0);
+epsBoard.castShadow = true;
+esatGroup.add(epsBoard);
+
+// EPS: Dense components — capacitors, inductors, ICs
+// Inductors (silver toroids)
+const inductorGeo = new THREE.TorusGeometry(0.02, 0.008, 8, 12);
+for (const pos of [[-0.15, -0.1], [0.1, -0.05], [-0.05, 0.15]]) {
+  const ind = new THREE.Mesh(inductorGeo, chipSilverMat);
+  ind.rotation.x = Math.PI / 2;
+  ind.position.set(pos[0], boardY.eps + 0.015, pos[1]);
+  esatGroup.add(ind);
+}
+
+// EPS: Small capacitors (tiny silver boxes)
+for (let i = 0; i < 12; i++) {
+  const cap = new THREE.Mesh(
+    new THREE.BoxGeometry(0.015, 0.012, 0.01),
+    i % 3 === 0 ? chipSilverMat : chipBlackMat
+  );
+  cap.position.set(
+    (Math.random() - 0.5) * pcbW * 0.7,
+    boardY.eps + 0.01,
+    (Math.random() - 0.5) * pcbW * 0.7
+  );
+  esatGroup.add(cap);
+}
+
+// EPS: Green connectors on edge
+const epsConnGeo = new THREE.BoxGeometry(0.04, 0.025, 0.03);
+const epsConnMat = new THREE.MeshStandardMaterial({
+  color: 0x2a9d3e, metalness: 0.1, roughness: 0.5,
+});
+for (const z of [-0.1, 0.05, 0.15]) {
+  const conn = new THREE.Mesh(epsConnGeo, epsConnMat);
+  conn.position.set(-pcbW * 0.45, boardY.eps + 0.018, z);
+  esatGroup.add(conn);
+}
+
+// EPS: Header pins along bottom
+const epsHeader = new THREE.Mesh(bmHeaderGeo, connBlackMat);
+epsHeader.position.set(0, boardY.eps + 0.018, pcbW * 0.4);
+esatGroup.add(epsHeader);
+
+// --- OBC Board ---
+const obcBoard = new THREE.Mesh(pcbGeo, pcbDarkGreenMat);
+obcBoard.position.set(0, boardY.obc, 0);
+obcBoard.castShadow = true;
+esatGroup.add(obcBoard);
+
+// OBC: Large central processor IC (big black square chip)
+const cpuGeo = new THREE.BoxGeometry(0.09, 0.012, 0.09);
+const cpu = new THREE.Mesh(cpuGeo, chipBlackMat);
+cpu.position.set(0.02, boardY.obc + pcbThick / 2 + 0.006, 0);
+esatGroup.add(cpu);
+
+// OBC: USB connector (white, on top-left edge — visible in photo)
+const usbGeo = new THREE.BoxGeometry(0.04, 0.025, 0.06);
+const usbConn = new THREE.Mesh(usbGeo, connWhiteMat);
+usbConn.position.set(-pcbW * 0.35, boardY.obc + 0.018, -pcbW * 0.3);
+esatGroup.add(usbConn);
+
+// USB opening (dark inset)
+const usbHole = new THREE.Mesh(
+  new THREE.BoxGeometry(0.025, 0.012, 0.045),
+  chipBlackMat
+);
+usbHole.position.set(-pcbW * 0.35, boardY.obc + 0.025, -pcbW * 0.3);
+esatGroup.add(usbHole);
+
+// OBC: Small black header
+const obcHeader = new THREE.Mesh(
+  new THREE.BoxGeometry(0.06, 0.02, 0.03),
+  connBlackMat
+);
+obcHeader.position.set(pcbW * 0.3, boardY.obc + 0.016, -pcbW * 0.35);
+esatGroup.add(obcHeader);
+
+// OBC: Smaller ICs
+for (const pos of [[0.15, 0.12], [-0.1, 0.2], [0.2, -0.15]]) {
+  const ic = new THREE.Mesh(
+    new THREE.BoxGeometry(0.04, 0.008, 0.03),
+    chipBlackMat
+  );
+  ic.position.set(pos[0], boardY.obc + pcbThick / 2 + 0.004, pos[1]);
+  esatGroup.add(ic);
+}
+
+// --- ADCS Board (top) ---
+const adcsBoard = new THREE.Mesh(pcbGeo, pcbGreenMat);
+adcsBoard.position.set(0, boardY.adcs, 0);
+adcsBoard.castShadow = true;
+esatGroup.add(adcsBoard);
+
+// ADCS: Header connectors along two edges (visible in photo)
+const adcsHeaderBottom = new THREE.Mesh(
+  new THREE.BoxGeometry(pcbW * 0.85, 0.02, 0.035),
+  connBlackMat
+);
+adcsHeaderBottom.position.set(0, boardY.adcs + 0.016, pcbW * 0.42);
+esatGroup.add(adcsHeaderBottom);
+
+const adcsHeaderRight = new THREE.Mesh(
+  new THREE.BoxGeometry(0.035, 0.02, pcbW * 0.6),
+  connBlackMat
+);
+adcsHeaderRight.position.set(pcbW * 0.42, boardY.adcs + 0.016, -0.05);
+esatGroup.add(adcsHeaderRight);
+
+// ── Reaction Wheel (large silver disc on ADCS board) ──
+
+const wheelGroup = new THREE.Group();
+const wheelR = SIZE * 0.32;
+const wheelH = SIZE * 0.06;
+
+// Main disc
+const wheelGeo = new THREE.CylinderGeometry(wheelR, wheelR, wheelH, 64);
+const wheelDisc = new THREE.Mesh(wheelGeo, wheelMat);
+wheelDisc.castShadow = true;
+wheelGroup.add(wheelDisc);
+
+// Slight bevel on top edge
+const bevelGeo = new THREE.CylinderGeometry(wheelR * 1.02, wheelR, wheelH * 0.15, 64);
+const bevel = new THREE.Mesh(bevelGeo, wheelMat);
+bevel.position.y = wheelH * 0.42;
+wheelGroup.add(bevel);
+
+// Hub
+const hubGeo = new THREE.CylinderGeometry(wheelR * 0.12, wheelR * 0.12, wheelH * 1.3, 16);
+const hubMat2 = new THREE.MeshStandardMaterial({ color: 0x666670, metalness: 0.9, roughness: 0.15 });
+wheelGroup.add(new THREE.Mesh(hubGeo, hubMat2));
+
+// 5 mounting holes (dark circles visible on wheel in photo)
+const holeGeo = new THREE.CylinderGeometry(0.012, 0.012, wheelH + 0.002, 8);
+const holeMat = new THREE.MeshStandardMaterial({ color: 0x333338, metalness: 0.5, roughness: 0.5 });
+for (let i = 0; i < 5; i++) {
+  const angle = (i / 5) * Math.PI * 2;
+  const hole = new THREE.Mesh(holeGeo, holeMat);
+  hole.position.set(
+    Math.cos(angle) * wheelR * 0.55,
+    0,
+    Math.sin(angle) * wheelR * 0.55
+  );
+  wheelGroup.add(hole);
+}
+
+wheelGroup.position.set(0, boardY.adcs + pcbThick / 2 + wheelH / 2 + 0.003, 0);
+esatGroup.add(wheelGroup);
+
+// ── Battery / Magnetorquer (black cylinder on right side, visible in photos) ──
+
+const battR = SIZE * 0.06;
+const battLen = SIZE * 0.75;
+const battGeo = new THREE.CylinderGeometry(battR, battR, battLen, 16);
+const battery = new THREE.Mesh(battGeo, blackMat);
+battery.rotation.z = Math.PI / 2;
+battery.position.set(HALF - RAIL - battR * 1.5, SIZE * 0.35, 0);
+battery.castShadow = true;
+esatGroup.add(battery);
+
+// ── LED Indicators ──
+
+const ledR = SIZE * 0.015;
+const ledGeo = new THREE.SphereGeometry(ledR, 8, 8);
+
+const ledGreenMat = new THREE.MeshStandardMaterial({
+  color: 0x00ff44, emissive: 0x00ff44, emissiveIntensity: 0.5,
+});
+const ledYellowMat = new THREE.MeshStandardMaterial({
+  color: 0xffcc00, emissive: 0xffcc00, emissiveIntensity: 0.0,
+});
+const ledRedMat = new THREE.MeshStandardMaterial({
+  color: 0xff2200, emissive: 0xff2200, emissiveIntensity: 0.0,
+});
+
+const ledBase = HALF - RAIL * 2;
+const ledGreen = new THREE.Mesh(ledGeo, ledGreenMat);
+ledGreen.position.set(-ledBase, boardY.adcs + 0.04, HALF - RAIL * 1.5);
+esatGroup.add(ledGreen);
+
+const ledYellow = new THREE.Mesh(ledGeo, ledYellowMat);
+ledYellow.position.set(-ledBase + 0.05, boardY.adcs + 0.04, HALF - RAIL * 1.5);
+esatGroup.add(ledYellow);
+
+const ledRed = new THREE.Mesh(ledGeo, ledRedMat);
+ledRed.position.set(-ledBase + 0.1, boardY.adcs + 0.04, HALF - RAIL * 1.5);
+esatGroup.add(ledRed);
+
+// ─── Terminal ──────────────────────────────────────────────────────────────────
+
+const terminalEl = document.getElementById("terminal");
+let lastLoggedCmdIdx = -1;
+
+function termLog(text, cls = "info") {
+  const line = document.createElement("div");
+  line.className = "term-line";
+  line.innerHTML = text;
+  terminalEl.appendChild(line);
+  terminalEl.scrollTop = terminalEl.scrollHeight;
+}
+
+function termClear() {
+  terminalEl.innerHTML = "";
+  lastLoggedCmdIdx = -1;
+}
+
+function termPrompt(text) {
+  return `<span class="prompt">&gt;</span> ${text}`;
+}
+
+// Boot message
+termLog(termPrompt(`<span class="sys">ESAT Telemetry Simulator initialized</span>`));
+termLog(termPrompt(`<span class="info">Select a scenario to begin playback</span>`));
+
+// ─── Graphs ────────────────────────────────────────────────────────────────────
+
+const graphSlots = document.querySelectorAll(".graph-slot");
+const DEFAULT_SIGNALS = ["wheel_speed", "wheel_duty_cycle", "magnetic_angle", "battery_soc"];
+
+const graphs = Array.from(graphSlots).map((slot, i) => ({
+  slot,
+  select: slot.querySelector(".graph-select"),
+  valueEl: slot.querySelector(".graph-value"),
+  canvas: slot.querySelector("canvas"),
+  ctx: slot.querySelector("canvas").getContext("2d"),
+  signal: DEFAULT_SIGNALS[i] || "",
+  // Zoom/pan state: null = auto-fit, otherwise { tMin, tMax, yMin, yMax }
+  view: null,
+}));
+
+function populateGraphDropdowns() {
+  const signals = scenarioData ? Object.keys(scenarioData.signals) : [];
+  for (const g of graphs) {
+    const prev = g.signal;
+    g.select.innerHTML = "";
+    for (const key of signals) {
+      const opt = document.createElement("option");
+      opt.value = key;
+      opt.textContent = scenarioData.signals[key].label;
+      g.select.appendChild(opt);
+    }
+    // Restore previous selection or use default
+    if (signals.includes(prev)) {
+      g.select.value = prev;
+      g.signal = prev;
+    } else if (signals.length > 0) {
+      const idx = graphs.indexOf(g);
+      g.signal = signals[Math.min(idx, signals.length - 1)];
+      g.select.value = g.signal;
+    }
+  }
+}
+
+for (const g of graphs) {
+  g.select.addEventListener("change", () => {
+    g.signal = g.select.value;
+    g.view = null; // reset zoom on signal change
+    drawGraph(g);
+  });
+}
+
+const GRAPH_COLORS = ["#1a73e8", "#e8710a", "#0d904f", "#c5221f"];
+const GRAPH_PAD = { l: 50, r: 12, t: 10, b: 22 };
+
+// Get the full (auto-fit) ranges for a graph
+function getFullRange(g) {
+  if (!scenarioData || !g.signal) return null;
+  const frames = scenarioData.frames;
+  const sig = scenarioData.signals[g.signal];
+  if (!sig) return null;
+  const maxT = frames[frames.length - 1].t;
+  let yMin = sig.min, yMax = sig.max;
+  if (yMin === yMax) { yMin -= 1; yMax += 1; }
+  const yPad = (yMax - yMin) * 0.08;
+  return { tMin: 0, tMax: maxT, yMin: yMin - yPad, yMax: yMax + yPad };
+}
+
+// Get the effective view (custom or auto-fit)
+function getView(g) {
+  return g.view || getFullRange(g);
+}
+
+// Convert pixel coords to data coords for a graph
+function pxToData(g, px, py, w, h) {
+  const v = getView(g);
+  if (!v) return null;
+  const pad = GRAPH_PAD;
+  const pw = w - pad.l - pad.r;
+  const ph = h - pad.t - pad.b;
+  const t = v.tMin + ((px - pad.l) / pw) * (v.tMax - v.tMin);
+  const val = v.yMax - ((py - pad.t) / ph) * (v.yMax - v.yMin);
+  return { t, val };
+}
+
+// ─── Graph Zoom & Pan Interaction ──────────────────────────────────────────────
+
+let graphDrag = null; // { graph, startX, startY, startView }
+
+for (const g of graphs) {
+  const canvas = g.canvas;
+
+  // Scroll to zoom — Shift+scroll = Y-only, plain scroll = X-only, Ctrl+scroll = both
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    if (!scenarioData || !g.signal) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const w = rect.width, h = rect.height;
+
+    const v = getView(g);
+    if (!v) return;
+    const full = getFullRange(g);
+    if (!full) return;
+
+    // Zoom factor
+    const delta = e.deltaY > 0 ? 1.15 : 1 / 1.15;
+
+    // Where the mouse is in data-space (zoom center)
+    const d = pxToData(g, mx, my, w, h);
+    if (!d) return;
+
+    const doX = !e.shiftKey;
+    const doY = !!(e.shiftKey || e.ctrlKey);
+
+    let { tMin, tMax, yMin, yMax } = v;
+
+    if (doX) {
+      const tRange = tMax - tMin;
+      const newRange = tRange * delta;
+      // Clamp so we don't zoom out past full range
+      const clampedRange = Math.min(newRange, full.tMax - full.tMin);
+      const frac = (d.t - tMin) / tRange;
+      tMin = d.t - frac * clampedRange;
+      tMax = d.t + (1 - frac) * clampedRange;
+      // Clamp to full bounds
+      if (tMin < full.tMin) { tMax += full.tMin - tMin; tMin = full.tMin; }
+      if (tMax > full.tMax) { tMin -= tMax - full.tMax; tMax = full.tMax; }
+      tMin = Math.max(tMin, full.tMin);
+      tMax = Math.min(tMax, full.tMax);
+    }
+
+    if (doY) {
+      const yRange = yMax - yMin;
+      const newRange = yRange * delta;
+      const clampedRange = Math.min(newRange, full.yMax - full.yMin);
+      const frac = (yMax - d.val) / yRange;
+      yMax = d.val + frac * clampedRange;
+      yMin = d.val - (1 - frac) * clampedRange;
+      if (yMin < full.yMin) { yMax += full.yMin - yMin; yMin = full.yMin; }
+      if (yMax > full.yMax) { yMin -= yMax - full.yMax; yMax = full.yMax; }
+      yMin = Math.max(yMin, full.yMin);
+      yMax = Math.min(yMax, full.yMax);
+    }
+
+    // Check if effectively back to full range
+    const eps = 0.001;
+    const isFullX = Math.abs(tMin - full.tMin) < eps && Math.abs(tMax - full.tMax) < eps;
+    const isFullY = Math.abs(yMin - full.yMin) < eps && Math.abs(yMax - full.yMax) < eps;
+    g.view = (isFullX && isFullY) ? null : { tMin, tMax, yMin, yMax };
+
+    drawGraph(g);
+  }, { passive: false });
+
+  // Middle-click or left-click drag to pan
+  canvas.addEventListener("mousedown", (e) => {
+    if (!scenarioData || !g.signal) return;
+    // pan on left-click drag (only when zoomed) or middle button
+    if ((e.button === 0 && g.view) || e.button === 1) {
+      e.preventDefault();
+      const v = getView(g);
+      if (!v) return;
+      graphDrag = {
+        graph: g,
+        startX: e.clientX,
+        startY: e.clientY,
+        startView: { ...v },
+        w: canvas.getBoundingClientRect().width,
+        h: canvas.getBoundingClientRect().height,
+      };
+      canvas.style.cursor = "grabbing";
+    }
+  });
+
+  // Double-click to reset zoom
+  canvas.addEventListener("dblclick", (e) => {
+    e.preventDefault();
+    g.view = null;
+    drawGraph(g);
+  });
+}
+
+document.addEventListener("mousemove", (e) => {
+  if (!graphDrag) return;
+  const g = graphDrag.graph;
+  const full = getFullRange(g);
+  if (!full) return;
+
+  const pad = GRAPH_PAD;
+  const pw = graphDrag.w - pad.l - pad.r;
+  const ph = graphDrag.h - pad.t - pad.b;
+  const sv = graphDrag.startView;
+
+  const dx = e.clientX - graphDrag.startX;
+  const dy = e.clientY - graphDrag.startY;
+
+  const dtPerPx = (sv.tMax - sv.tMin) / pw;
+  const dyPerPx = (sv.yMax - sv.yMin) / ph;
+
+  let tMin = sv.tMin - dx * dtPerPx;
+  let tMax = sv.tMax - dx * dtPerPx;
+  let yMin = sv.yMin + dy * dyPerPx;
+  let yMax = sv.yMax + dy * dyPerPx;
+
+  // Clamp to full range
+  if (tMin < full.tMin) { tMax += full.tMin - tMin; tMin = full.tMin; }
+  if (tMax > full.tMax) { tMin -= tMax - full.tMax; tMax = full.tMax; }
+  if (yMin < full.yMin) { yMax += full.yMin - yMin; yMin = full.yMin; }
+  if (yMax > full.yMax) { yMin -= yMax - full.yMax; yMax = full.yMax; }
+
+  tMin = Math.max(tMin, full.tMin);
+  tMax = Math.min(tMax, full.tMax);
+  yMin = Math.max(yMin, full.yMin);
+  yMax = Math.min(yMax, full.yMax);
+
+  g.view = { tMin, tMax, yMin, yMax };
+  drawGraph(g);
+});
+
+document.addEventListener("mouseup", () => {
+  if (graphDrag) {
+    graphDrag.graph.canvas.style.cursor = "";
+    graphDrag = null;
+  }
+});
+
+// ─── Graph Drawing ─────────────────────────────────────────────────────────────
+
+function drawGraph(g, now = currentTime) {
+  const canvas = g.canvas;
+  const wrap = canvas.parentElement;
+  const dpr = window.devicePixelRatio || 1;
+  const w = wrap.clientWidth;
+  const h = wrap.clientHeight;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  canvas.style.width = w + "px";
+  canvas.style.height = h + "px";
+
+  const ctx = g.ctx;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  ctx.fillStyle = "#f8f9fa";
+  ctx.fillRect(0, 0, w, h);
+
+  if (!scenarioData || !g.signal) {
+    g.valueEl.textContent = "--";
+    return;
+  }
+
+  const frames = scenarioData.frames;
+  const sig = scenarioData.signals[g.signal];
+  if (!sig) return;
+
+  const v = getView(g);
+  if (!v) return;
+  const { tMin, tMax, yMin, yMax } = v;
+
+  const pad = GRAPH_PAD;
+  const pw = w - pad.l - pad.r;
+  const ph = h - pad.t - pad.b;
+
+  // Helper: data -> pixel
+  const xOf = (t) => pad.l + ((t - tMin) / (tMax - tMin)) * pw;
+  const yOf = (val) => pad.t + (1 - (val - yMin) / (yMax - yMin)) * ph;
+
+  // Clip to plot area
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(pad.l, pad.t, pw, ph);
+  ctx.clip();
+
+  // Grid lines
+  ctx.strokeStyle = "#e0e3e6";
+  ctx.lineWidth = 0.5;
+  const nGridY = 4;
+  for (let i = 0; i <= nGridY; i++) {
+    const y = pad.t + (i / nGridY) * ph;
+    ctx.beginPath();
+    ctx.moveTo(pad.l, y);
+    ctx.lineTo(pad.l + pw, y);
+    ctx.stroke();
+  }
+
+  // Draw data line
+  const gIdx = graphs.indexOf(g);
+  ctx.strokeStyle = GRAPH_COLORS[gIdx % GRAPH_COLORS.length];
+  ctx.lineWidth = 1.5;
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  let started = false;
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    const x = xOf(f.t);
+    const val = f[g.signal] ?? 0;
+    const y = yOf(val);
+    if (!started) { ctx.moveTo(x, y); started = true; }
+    else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  // Command markers
+  if (scenarioData.commands) {
+    ctx.fillStyle = "rgba(249, 226, 175, 0.7)";
+    for (const cmd of scenarioData.commands) {
+      if (cmd.t < tMin || cmd.t > tMax) continue;
+      const cx = xOf(cmd.t);
+      ctx.beginPath();
+      ctx.moveTo(cx, pad.t);
+      ctx.lineTo(cx + 5, pad.t + 10);
+      ctx.lineTo(cx - 5, pad.t + 10);
+      ctx.fill();
+    }
+  }
+
+  // Playhead
+  if (now !== undefined && now >= tMin && now <= tMax) {
+    const px = xOf(now);
+    ctx.strokeStyle = "rgba(220, 40, 40, 0.7)";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(px, pad.t);
+    ctx.lineTo(px, pad.t + ph);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const frame = getFrameAt(now);
+    if (frame) {
+      const val = frame[g.signal] ?? 0;
+      ctx.fillStyle = GRAPH_COLORS[gIdx % GRAPH_COLORS.length];
+      ctx.beginPath();
+      ctx.arc(px, yOf(val), 4, 0, Math.PI * 2);
+      ctx.fill();
+      g.valueEl.textContent = val.toFixed(2);
+    }
+  } else {
+    // Still show current value even if playhead out of view
+    const frame = getFrameAt(now);
+    if (frame) g.valueEl.textContent = (frame[g.signal] ?? 0).toFixed(2);
+  }
+
+  ctx.restore(); // un-clip
+
+  // Y-axis labels (outside clip)
+  ctx.fillStyle = "#888";
+  ctx.font = "11px Consolas, monospace";
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  for (let i = 0; i <= nGridY; i++) {
+    const val = yMax - (i / nGridY) * (yMax - yMin);
+    const y = pad.t + (i / nGridY) * ph;
+    ctx.fillText(val.toFixed(1), pad.l - 5, y);
+  }
+
+  // Time labels
+  ctx.font = "10px Consolas, monospace";
+  ctx.fillStyle = "#888";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  const nGridX = 4;
+  for (let i = 0; i <= nGridX; i++) {
+    const t = tMin + (i / nGridX) * (tMax - tMin);
+    const x = pad.l + (i / nGridX) * pw;
+    const m = Math.floor(t / 60);
+    const s = Math.floor(t % 60);
+    ctx.fillText(`${m}:${String(s).padStart(2, "0")}`, x, pad.t + ph + 5);
+  }
+
+  // Zoom indicator
+  if (g.view) {
+    ctx.fillStyle = "#bbb";
+    ctx.font = "9px Segoe UI, sans-serif";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "top";
+    ctx.fillText("scroll: zoom | drag: pan | dblclick: reset", w - 4, 2);
+  }
+}
+
+function drawAllGraphs() {
+  for (const g of graphs) drawGraph(g, currentTime);
+}
+
+// ─── Telemetry State ───────────────────────────────────────────────────────────
+
+let scenarioData = null;
+let currentTime = 0;
+let playing = false;
+let playSpeed = 1;
+const SPEEDS = [1, 2, 4, 8];
+let speedIdx = 0;
+
+const scenarioSelect = document.getElementById("scenario-select");
+const playBtn = document.getElementById("play-btn");
+const speedBtn = document.getElementById("speed-btn");
+const timeline = document.getElementById("timeline");
+const timeDisplay = document.getElementById("time-display");
+const loading = document.getElementById("loading");
+const freqBadge = document.getElementById("freq-badge");
+
+// ─── Scenario Loading ──────────────────────────────────────────────────────────
+
+const SCENARIO_LIST = [
+  "idle", "manual_clockwise", "manual_ccw",
+  "reaction_wheel", "magnetorquers", "charging",
+];
+
+for (const s of SCENARIO_LIST) {
+  const opt = document.createElement("option");
+  opt.value = s;
+  opt.textContent = s.replace(/_/g, " ");
+  scenarioSelect.appendChild(opt);
+}
+
+scenarioSelect.addEventListener("change", async () => {
+  const name = scenarioSelect.value;
+  if (!name) return;
+
+  loading.classList.remove("hidden");
+  try {
+    const resp = await fetch(`data/${name}.json`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    scenarioData = await resp.json();
+    currentTime = 0;
+    playing = false;
+    playBtn.textContent = "\u25B6 Play";
+    const maxT = scenarioData.frames[scenarioData.frames.length - 1].t;
+    timeline.max = Math.ceil(maxT);
+    timeline.value = 0;
+
+    populateGraphDropdowns();
+    for (const g of graphs) g.view = null; // reset zoom on scenario change
+    drawAllGraphs();
+    updateDisplay();
+
+    // Frequency badge
+    const hz = scenarioData.frequency_hz || 0;
+    freqBadge.textContent = `${hz} Hz`;
+    freqBadge.style.display = "inline";
+
+    // Terminal
+    termClear();
+    termLog(termPrompt(`<span class="sys">Loaded scenario:</span> <span class="cmd-name">${name}</span>`));
+    termLog(termPrompt(`<span class="info">${scenarioData.frames.length} frames | ${formatTime(maxT)} duration | ${hz} Hz sample rate</span>`));
+    if (scenarioData.commands.length > 0) {
+      termLog(termPrompt(`<span class="info">${scenarioData.commands.length} commands queued</span>`));
+    }
+    termLog(termPrompt(`<span class="info">Press Play to begin telemetry playback</span>`));
+  } catch (e) {
+    alert(`Failed to load "${name}": ${e.message}\nRun preprocess.py first.`);
+  }
+  loading.classList.add("hidden");
+});
+
+// ─── Controls ──────────────────────────────────────────────────────────────────
+
+playBtn.addEventListener("click", () => {
+  if (!scenarioData) return;
+  playing = !playing;
+  playBtn.textContent = playing ? "\u23F8 Pause" : "\u25B6 Play";
+  if (playing) {
+    termLog(termPrompt(`<span class="sys">Playback started</span> <span class="info">(${playSpeed}x speed)</span>`));
+    // Reset if at end
+    const maxT = scenarioData.frames[scenarioData.frames.length - 1].t;
+    if (currentTime >= maxT - 0.1) {
+      currentTime = 0;
+      lastLoggedCmdIdx = -1;
+    }
+  } else {
+    termLog(termPrompt(`<span class="sys">Playback paused</span> <span class="ts">@ ${formatTime(currentTime)}</span>`));
+  }
+});
+
+speedBtn.addEventListener("click", () => {
+  speedIdx = (speedIdx + 1) % SPEEDS.length;
+  playSpeed = SPEEDS[speedIdx];
+  speedBtn.textContent = `${playSpeed}x`;
+});
+
+timeline.addEventListener("input", () => {
+  if (!scenarioData) return;
+  currentTime = parseFloat(timeline.value);
+  lastLoggedCmdIdx = -1; // Reset command logging on scrub
+  updateDisplay();
+  drawAllGraphs();
+});
+
+// ─── Interpolation ─────────────────────────────────────────────────────────────
+
+function getFrameAt(t) {
+  if (!scenarioData || scenarioData.frames.length === 0) return null;
+  const frames = scenarioData.frames;
+
+  if (t <= frames[0].t) return { ...frames[0] };
+  if (t >= frames[frames.length - 1].t) return { ...frames[frames.length - 1] };
+
+  let lo = 0, hi = frames.length - 1;
+  while (lo < hi - 1) {
+    const mid = (lo + hi) >> 1;
+    if (frames[mid].t <= t) lo = mid;
+    else hi = mid;
+  }
+
+  const a = frames[lo], b = frames[hi];
+  const frac = (t - a.t) / (b.t - a.t || 1);
+
+  const result = { t };
+  for (const key of Object.keys(a)) {
+    if (key === "t") continue;
+    const va = a[key] ?? 0, vb = b[key] ?? 0;
+    result[key] = va + (vb - va) * frac;
+  }
+  return result;
+}
+
+function getCommandAt(t) {
+  if (!scenarioData || !scenarioData.commands) return null;
+  let latest = null;
+  for (const cmd of scenarioData.commands) {
+    if (cmd.t <= t) latest = cmd;
+    else break;
+  }
+  return latest;
+}
+
+// ─── Display Update ────────────────────────────────────────────────────────────
+
+function formatTime(seconds) {
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function updateDisplay() {
+  if (!scenarioData) return;
+  const maxT = scenarioData.frames[scenarioData.frames.length - 1].t;
+  timeline.value = currentTime;
+  timeDisplay.textContent = `${formatTime(currentTime)} / ${formatTime(maxT)}`;
+}
+
+// Log commands to terminal as they occur during playback
+function checkCommandLog() {
+  if (!scenarioData || !scenarioData.commands) return;
+  const cmds = scenarioData.commands;
+  for (let i = 0; i < cmds.length; i++) {
+    if (i <= lastLoggedCmdIdx) continue;
+    if (cmds[i].t <= currentTime) {
+      const c = cmds[i];
+      termLog(
+        `<span class="ts">[${formatTime(c.t)}]</span> ` +
+        `<span class="prompt">CMD:</span> ` +
+        `<span class="cmd-name">${c.name}</span> ` +
+        `<span class="cmd-val">${c.value}</span>`
+      );
+      lastLoggedCmdIdx = i;
+    }
+  }
+}
+
+// ─── Animation Loop ────────────────────────────────────────────────────────────
+
+const clock = new THREE.Clock();
+let graphRedrawTimer = 0;
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = clock.getDelta();
+  controls.update();
+
+  if (playing && scenarioData) {
+    const maxT = scenarioData.frames[scenarioData.frames.length - 1].t;
+    currentTime += dt * playSpeed;
+    if (currentTime >= maxT) {
+      currentTime = maxT;
+      playing = false;
+      playBtn.textContent = "\u25B6 Play";
+      termLog(termPrompt(`<span class="sys">Playback complete</span>`));
+    }
+    checkCommandLog();
+    updateDisplay();
+
+    // Redraw graphs ~10 fps to avoid perf hit
+    graphRedrawTimer += dt;
+    if (graphRedrawTimer > 0.1) {
+      graphRedrawTimer = 0;
+      drawAllGraphs();
+    }
+  }
+
+  // Apply telemetry to 3D model
+  if (scenarioData) {
+    const frame = getFrameAt(currentTime);
+    if (frame) {
+      // Reaction wheel spin
+      const wheelRadPerSec = ((frame.wheel_speed || 0) * 2 * Math.PI) / 60;
+      wheelGroup.rotation.y += wheelRadPerSec * dt;
+
+      // Body yaw from magnetic angle
+      const targetYaw = THREE.MathUtils.degToRad(frame.magnetic_angle || 0);
+      let diff = targetYaw - esatGroup.rotation.y;
+      while (diff > Math.PI) diff -= 2 * Math.PI;
+      while (diff < -Math.PI) diff += 2 * Math.PI;
+      esatGroup.rotation.y += diff * Math.min(1, dt * 3);
+
+      // LEDs
+      ledGreenMat.emissiveIntensity = 0.4 + Math.sin(Date.now() * 0.003) * 0.15;
+      ledYellowMat.emissiveIntensity = Math.abs(frame.wheel_speed || 0) > 10 ? 0.6 : 0.03;
+      ledRedMat.emissiveIntensity =
+        (frame.battery_soc || 100) < 20 || Math.abs(frame.wheel_speed || 0) > 8000
+          ? 0.8 : 0.03;
+    }
+  }
+
+  renderer.render(scene, camera);
+}
+
+// ─── Resize Handling ───────────────────────────────────────────────────────────
+
+function refreshViewport() {
+  const w = container.clientWidth;
+  const h = container.clientHeight;
+  if (w > 0 && h > 0) {
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+  }
+  drawAllGraphs();
+}
+
+window.addEventListener("resize", refreshViewport);
+
+// ResizeObserver to catch layout changes from drag handles
+const ro = new ResizeObserver(() => refreshViewport());
+ro.observe(container);
+ro.observe(document.querySelector(".graph-canvas-wrap"));
+
+// ─── Draggable Vertical Resize (3D <-> Graphs) ────────────────────────────────
+
+const vResize = document.getElementById("v-resize");
+const graphsPanel = document.getElementById("graphs-panel");
+const mainEl = document.getElementById("main");
+
+let vDragging = false;
+
+vResize.addEventListener("mousedown", (e) => {
+  e.preventDefault();
+  vDragging = true;
+  vResize.classList.add("active");
+  document.body.classList.add("resizing");
+});
+
+document.addEventListener("mousemove", (e) => {
+  if (!vDragging) return;
+  const mainRect = mainEl.getBoundingClientRect();
+  // graphsPanel is on the right, so its width = right edge - mouse X - handle width
+  const newWidth = mainRect.right - e.clientX - vResize.offsetWidth / 2;
+  const minGraphW = 260;
+  const maxGraphW = mainRect.width - 360; // ensure 3D gets at least 360px
+  const clamped = Math.max(minGraphW, Math.min(maxGraphW, newWidth));
+  graphsPanel.style.width = clamped + "px";
+  refreshViewport();
+});
+
+document.addEventListener("mouseup", () => {
+  if (vDragging) {
+    vDragging = false;
+    vResize.classList.remove("active");
+    document.body.classList.remove("resizing");
+    refreshViewport();
+  }
+});
+
+// ─── Draggable Horizontal Resize (Controls <-> Terminal) ───────────────────────
+
+const hResize = document.getElementById("h-resize");
+const bottomEl = document.getElementById("bottom");
+
+let hDragging = false;
+
+hResize.addEventListener("mousedown", (e) => {
+  e.preventDefault();
+  hDragging = true;
+  hResize.classList.add("active");
+  document.body.classList.add("resizing", "resizing-v");
+});
+
+document.addEventListener("mousemove", (e) => {
+  if (!hDragging) return;
+  const bottomRect = bottomEl.getBoundingClientRect();
+  // Terminal height = bottom of bottomEl - mouseY - handle - controls height
+  const newH = bottomRect.bottom - e.clientY - hResize.offsetHeight / 2;
+  const minH = 50;
+  const maxH = window.innerHeight - 200; // leave room for header + main
+  const clamped = Math.max(minH, Math.min(maxH, newH));
+  terminalEl.style.height = clamped + "px";
+  refreshViewport();
+});
+
+document.addEventListener("mouseup", () => {
+  if (hDragging) {
+    hDragging = false;
+    hResize.classList.remove("active");
+    document.body.classList.remove("resizing", "resizing-v");
+    refreshViewport();
+  }
+});
+
+// ─── Start ─────────────────────────────────────────────────────────────────────
+
+loading.classList.add("hidden");
+animate();
