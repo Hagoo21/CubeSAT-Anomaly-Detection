@@ -312,12 +312,33 @@ for (const xOff of [-panelW / 2 + edgeW / 2, panelW / 2 - edgeW / 2]) {
   esatGroup.add(edge);
 }
 
+// --- Glass Panel 3: Top face (+Y) ---
+const glassTopGeo = new THREE.BoxGeometry(panelW, panelThick, panelW);
+const glassTop = new THREE.Mesh(glassTopGeo, glassPanelMat);
+glassTop.position.set(0, SIZE - RAIL + panelThick / 2, 0);
+esatGroup.add(glassTop);
+
+// Aluminum edge frame around top glass
+const topEdgeX = new THREE.BoxGeometry(panelW, panelThick + 0.002, edgeW);
+const topEdgeZ = new THREE.BoxGeometry(edgeW, panelThick + 0.002, panelW);
+for (const z of [-panelW / 2 + edgeW / 2, panelW / 2 - edgeW / 2]) {
+  const edge = new THREE.Mesh(topEdgeX, glassEdgeMat);
+  edge.position.set(0, SIZE - RAIL + panelThick / 2, z);
+  esatGroup.add(edge);
+}
+for (const x of [-panelW / 2 + edgeW / 2, panelW / 2 - edgeW / 2]) {
+  const edge = new THREE.Mesh(topEdgeZ, glassEdgeMat);
+  edge.position.set(x, SIZE - RAIL + panelThick / 2, 0);
+  esatGroup.add(edge);
+}
+
 // ── PCB Boards ──
-// Bottom to top: BM, EPS, OBC, ADCS
+// Bottom to top: BM, EPS, OBC, ADCS (matched to reference photos)
 
 const pcbThick = 0.012;
 const pcbW = SIZE * 0.88;
 const pcbGeo = new THREE.BoxGeometry(pcbW, pcbThick, pcbW);
+const topY = (bY) => bY + pcbThick / 2 + 0.001; // shorthand: just above board surface
 
 // Board heights (inside the frame)
 const boardY = {
@@ -327,150 +348,261 @@ const boardY = {
   adcs: RAIL_H + 0.02 + SIZE * 0.64,
 };
 
-// --- BM Board (bottom) ---
+// ── BM Board (bottom) — ref: BM_v.1.6 ──
+// Large IC center-left, smaller IC below, 2 SMA connectors top-right,
+// long header bottom edge, short header right side
 const bmBoard = new THREE.Mesh(pcbGeo, pcbGreenMat);
 bmBoard.position.set(0, boardY.bm, 0);
 bmBoard.castShadow = true;
 esatGroup.add(bmBoard);
 
-// BM: Two SMA/coax connectors (white cylinders with gold center, visible in photo)
-const smaBaseGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.025, 12);
-const smaGoldGeo = new THREE.CylinderGeometry(0.006, 0.006, 0.03, 8);
-for (const xOff of [0.12, 0.22]) {
-  const base = new THREE.Mesh(smaBaseGeo, connWhiteMat);
-  base.position.set(xOff, boardY.bm + 0.02, -pcbW * 0.35);
+// BM: Large black IC (center-left)
+const bmIcMain = new THREE.Mesh(
+  new THREE.BoxGeometry(0.07, 0.01, 0.05),
+  chipBlackMat
+);
+bmIcMain.position.set(-0.08, topY(boardY.bm) + 0.005, 0.02);
+esatGroup.add(bmIcMain);
+
+// BM: Medium black IC (below the large one)
+const bmIcMed = new THREE.Mesh(
+  new THREE.BoxGeometry(0.055, 0.008, 0.04),
+  chipBlackMat
+);
+bmIcMed.position.set(-0.06, topY(boardY.bm) + 0.004, 0.14);
+esatGroup.add(bmIcMed);
+
+// BM: Small IC (lower left area)
+const bmIcSmall = new THREE.Mesh(
+  new THREE.BoxGeometry(0.03, 0.007, 0.025),
+  chipBlackMat
+);
+bmIcSmall.position.set(-0.18, topY(boardY.bm) + 0.003, -0.05);
+esatGroup.add(bmIcSmall);
+
+// BM: Two SMA/coax connectors (top-right, silver base + gold pin)
+const smaBaseGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.022, 12);
+const smaGoldGeo = new THREE.CylinderGeometry(0.005, 0.005, 0.028, 8);
+for (const xOff of [0.14, 0.24]) {
+  const base = new THREE.Mesh(smaBaseGeo, chipSilverMat);
+  base.position.set(xOff, topY(boardY.bm) + 0.011, -pcbW * 0.32);
   esatGroup.add(base);
   const pin = new THREE.Mesh(smaGoldGeo, goldMat);
-  pin.position.set(xOff, boardY.bm + 0.03, -pcbW * 0.35);
+  pin.position.set(xOff, topY(boardY.bm) + 0.024, -pcbW * 0.32);
   esatGroup.add(pin);
 }
 
-// BM: Large black header connector strip along bottom edge
-const bmHeaderGeo = new THREE.BoxGeometry(pcbW * 0.8, 0.025, 0.04);
-const bmHeader = new THREE.Mesh(bmHeaderGeo, connBlackMat);
-bmHeader.position.set(0, boardY.bm + 0.018, pcbW * 0.4);
-esatGroup.add(bmHeader);
+// BM: Long black header strip along bottom edge (+Z)
+const bmHeaderBottom = new THREE.Mesh(
+  new THREE.BoxGeometry(pcbW * 0.75, 0.022, 0.035),
+  connBlackMat
+);
+bmHeaderBottom.position.set(-0.02, topY(boardY.bm) + 0.011, pcbW * 0.42);
+esatGroup.add(bmHeaderBottom);
 
-// BM: Small ICs
-for (const pos of [[-0.1, 0.05], [0.05, 0.1], [-0.15, -0.1]]) {
-  const ic = new THREE.Mesh(
-    new THREE.BoxGeometry(0.05, 0.01, 0.04),
+// BM: Shorter header strip along right edge (+X)
+const bmHeaderRight = new THREE.Mesh(
+  new THREE.BoxGeometry(0.035, 0.022, pcbW * 0.35),
+  connBlackMat
+);
+bmHeaderRight.position.set(pcbW * 0.42, topY(boardY.bm) + 0.011, 0.08);
+esatGroup.add(bmHeaderRight);
+
+// BM: A few tiny surface-mount passives
+for (const [x, z] of [[0.05, 0.08], [0.12, 0.1], [-0.2, 0.18], [0.0, -0.12], [0.18, 0.0]]) {
+  const smd = new THREE.Mesh(
+    new THREE.BoxGeometry(0.012, 0.005, 0.008),
     chipBlackMat
   );
-  ic.position.set(pos[0], boardY.bm + pcbThick / 2 + 0.005, pos[1]);
-  esatGroup.add(ic);
+  smd.position.set(x, topY(boardY.bm) + 0.002, z);
+  esatGroup.add(smd);
 }
 
-// --- EPS Board ---
+// ── EPS Board — ref: EPS_v.1.4 ──
+// Large IC top-center, green terminal blocks on left edge, many small caps,
+// header strips on bottom and right, dense layout
 const epsBoard = new THREE.Mesh(pcbGeo, pcbGreenMat);
 epsBoard.position.set(0, boardY.eps, 0);
 epsBoard.castShadow = true;
 esatGroup.add(epsBoard);
 
-// EPS: Dense components — capacitors, inductors, ICs
-// Inductors (silver toroids)
-const inductorGeo = new THREE.TorusGeometry(0.02, 0.008, 8, 12);
-for (const pos of [[-0.15, -0.1], [0.1, -0.05], [-0.05, 0.15]]) {
+// EPS: Main large IC (top-center, power controller)
+const epsIcMain = new THREE.Mesh(
+  new THREE.BoxGeometry(0.06, 0.01, 0.06),
+  chipBlackMat
+);
+epsIcMain.position.set(0.02, topY(boardY.eps) + 0.005, -0.1);
+esatGroup.add(epsIcMain);
+
+// EPS: Secondary IC
+const epsIc2 = new THREE.Mesh(
+  new THREE.BoxGeometry(0.045, 0.008, 0.035),
+  chipBlackMat
+);
+epsIc2.position.set(-0.12, topY(boardY.eps) + 0.004, -0.08);
+esatGroup.add(epsIc2);
+
+// EPS: Green terminal block connectors on left edge (-X)
+const epsTermMat = new THREE.MeshStandardMaterial({
+  color: 0x2a9d3e, metalness: 0.1, roughness: 0.5,
+});
+for (const z of [-0.08, 0.04, 0.14]) {
+  const term = new THREE.Mesh(
+    new THREE.BoxGeometry(0.035, 0.028, 0.028),
+    epsTermMat
+  );
+  term.position.set(-pcbW * 0.43, topY(boardY.eps) + 0.014, z);
+  esatGroup.add(term);
+}
+
+// EPS: Inductors (silver toroids — power supply inductors)
+const inductorGeo = new THREE.TorusGeometry(0.018, 0.007, 8, 12);
+for (const [x, z] of [[-0.1, 0.12], [0.12, 0.05], [0.18, -0.08]]) {
   const ind = new THREE.Mesh(inductorGeo, chipSilverMat);
   ind.rotation.x = Math.PI / 2;
-  ind.position.set(pos[0], boardY.eps + 0.015, pos[1]);
+  ind.position.set(x, topY(boardY.eps) + 0.01, z);
   esatGroup.add(ind);
 }
 
-// EPS: Small capacitors (tiny silver boxes)
-for (let i = 0; i < 12; i++) {
+// EPS: Dense capacitors (deterministic positions, not random)
+const capPositions = [
+  [0.05, -0.18], [-0.05, -0.2], [0.15, -0.18], [0.22, -0.05],
+  [0.22, 0.1], [-0.18, 0.0], [-0.2, 0.2], [0.0, 0.08],
+  [0.1, 0.2], [-0.12, 0.22], [0.06, 0.15], [-0.04, 0.0],
+];
+for (let i = 0; i < capPositions.length; i++) {
+  const [x, z] = capPositions[i];
+  const isSilver = i % 4 === 0;
   const cap = new THREE.Mesh(
-    new THREE.BoxGeometry(0.015, 0.012, 0.01),
-    i % 3 === 0 ? chipSilverMat : chipBlackMat
+    new THREE.BoxGeometry(0.013, 0.01, 0.009),
+    isSilver ? chipSilverMat : chipBlackMat
   );
-  cap.position.set(
-    (Math.random() - 0.5) * pcbW * 0.7,
-    boardY.eps + 0.01,
-    (Math.random() - 0.5) * pcbW * 0.7
-  );
+  cap.position.set(x, topY(boardY.eps) + 0.005, z);
   esatGroup.add(cap);
 }
 
-// EPS: Green connectors on edge
-const epsConnGeo = new THREE.BoxGeometry(0.04, 0.025, 0.03);
-const epsConnMat = new THREE.MeshStandardMaterial({
-  color: 0x2a9d3e, metalness: 0.1, roughness: 0.5,
-});
-for (const z of [-0.1, 0.05, 0.15]) {
-  const conn = new THREE.Mesh(epsConnGeo, epsConnMat);
-  conn.position.set(-pcbW * 0.45, boardY.eps + 0.018, z);
-  esatGroup.add(conn);
-}
+// EPS: Header strip along bottom edge (+Z)
+const epsHeaderBottom = new THREE.Mesh(
+  new THREE.BoxGeometry(pcbW * 0.7, 0.022, 0.035),
+  connBlackMat
+);
+epsHeaderBottom.position.set(0, topY(boardY.eps) + 0.011, pcbW * 0.42);
+esatGroup.add(epsHeaderBottom);
 
-// EPS: Header pins along bottom
-const epsHeader = new THREE.Mesh(bmHeaderGeo, connBlackMat);
-epsHeader.position.set(0, boardY.eps + 0.018, pcbW * 0.4);
-esatGroup.add(epsHeader);
+// EPS: Header strip along right edge (+X)
+const epsHeaderRight = new THREE.Mesh(
+  new THREE.BoxGeometry(0.035, 0.022, pcbW * 0.4),
+  connBlackMat
+);
+epsHeaderRight.position.set(pcbW * 0.42, topY(boardY.eps) + 0.011, 0.0);
+esatGroup.add(epsHeaderRight);
 
-// --- OBC Board ---
+// ── OBC Board — ref: OBC_v.1.4 ──
+// Large square processor IC center, white USB connector top-left,
+// black header top-right, RF shield can on left, small components
 const obcBoard = new THREE.Mesh(pcbGeo, pcbDarkGreenMat);
 obcBoard.position.set(0, boardY.obc, 0);
 obcBoard.castShadow = true;
 esatGroup.add(obcBoard);
 
-// OBC: Large central processor IC (big black square chip)
-const cpuGeo = new THREE.BoxGeometry(0.09, 0.012, 0.09);
+// OBC: Large square processor IC (center, prominent)
+const cpuGeo = new THREE.BoxGeometry(0.1, 0.012, 0.1);
 const cpu = new THREE.Mesh(cpuGeo, chipBlackMat);
-cpu.position.set(0.02, boardY.obc + pcbThick / 2 + 0.006, 0);
+cpu.position.set(0.03, topY(boardY.obc) + 0.006, 0.0);
 esatGroup.add(cpu);
 
-// OBC: USB connector (white, on top-left edge — visible in photo)
-const usbGeo = new THREE.BoxGeometry(0.04, 0.025, 0.06);
-const usbConn = new THREE.Mesh(usbGeo, connWhiteMat);
-usbConn.position.set(-pcbW * 0.35, boardY.obc + 0.018, -pcbW * 0.3);
-esatGroup.add(usbConn);
-
-// USB opening (dark inset)
-const usbHole = new THREE.Mesh(
-  new THREE.BoxGeometry(0.025, 0.012, 0.045),
+// OBC: USB micro connector (white body, top-left, extending to board edge)
+const usbBody = new THREE.Mesh(
+  new THREE.BoxGeometry(0.035, 0.022, 0.055),
+  connWhiteMat
+);
+usbBody.position.set(-pcbW * 0.38, topY(boardY.obc) + 0.011, -pcbW * 0.28);
+esatGroup.add(usbBody);
+// USB port opening
+const usbPort = new THREE.Mesh(
+  new THREE.BoxGeometry(0.022, 0.01, 0.04),
   chipBlackMat
 );
-usbHole.position.set(-pcbW * 0.35, boardY.obc + 0.025, -pcbW * 0.3);
-esatGroup.add(usbHole);
+usbPort.position.set(-pcbW * 0.38, topY(boardY.obc) + 0.018, -pcbW * 0.28);
+esatGroup.add(usbPort);
 
-// OBC: Small black header
-const obcHeader = new THREE.Mesh(
-  new THREE.BoxGeometry(0.06, 0.02, 0.03),
+// OBC: Black header strip (top-right, vertical)
+const obcHeaderR = new THREE.Mesh(
+  new THREE.BoxGeometry(0.035, 0.022, pcbW * 0.35),
   connBlackMat
 );
-obcHeader.position.set(pcbW * 0.3, boardY.obc + 0.016, -pcbW * 0.35);
-esatGroup.add(obcHeader);
+obcHeaderR.position.set(pcbW * 0.4, topY(boardY.obc) + 0.011, -0.1);
+esatGroup.add(obcHeaderR);
 
-// OBC: Smaller ICs
-for (const pos of [[0.15, 0.12], [-0.1, 0.2], [0.2, -0.15]]) {
+// OBC: RF shield can (metallic box, left side)
+const rfShield = new THREE.Mesh(
+  new THREE.BoxGeometry(0.06, 0.015, 0.05),
+  chipSilverMat
+);
+rfShield.position.set(-0.2, topY(boardY.obc) + 0.007, 0.08);
+esatGroup.add(rfShield);
+
+// OBC: Small white connector (bottom-left)
+const obcSmallConn = new THREE.Mesh(
+  new THREE.BoxGeometry(0.025, 0.015, 0.02),
+  connWhiteMat
+);
+obcSmallConn.position.set(-0.22, topY(boardY.obc) + 0.008, 0.22);
+esatGroup.add(obcSmallConn);
+
+// OBC: Smaller ICs around the processor
+for (const [x, z, w, d] of [
+  [0.18, 0.15, 0.035, 0.025],
+  [-0.08, 0.2,  0.03,  0.02],
+  [0.2, -0.12, 0.03,  0.025],
+  [-0.15, -0.15, 0.025, 0.02],
+]) {
   const ic = new THREE.Mesh(
-    new THREE.BoxGeometry(0.04, 0.008, 0.03),
+    new THREE.BoxGeometry(w, 0.007, d),
     chipBlackMat
   );
-  ic.position.set(pos[0], boardY.obc + pcbThick / 2 + 0.004, pos[1]);
+  ic.position.set(x, topY(boardY.obc) + 0.003, z);
   esatGroup.add(ic);
 }
 
-// --- ADCS Board (top) ---
+// OBC: Header strip along bottom edge
+const obcHeaderBottom = new THREE.Mesh(
+  new THREE.BoxGeometry(pcbW * 0.5, 0.022, 0.035),
+  connBlackMat
+);
+obcHeaderBottom.position.set(0.05, topY(boardY.obc) + 0.011, pcbW * 0.42);
+esatGroup.add(obcHeaderBottom);
+
+// ── ADCS Board (top) — ref: ADCS_v.2.2 ──
+// Dominated by the reaction wheel; header strips on bottom and right edges
 const adcsBoard = new THREE.Mesh(pcbGeo, pcbGreenMat);
 adcsBoard.position.set(0, boardY.adcs, 0);
 adcsBoard.castShadow = true;
 esatGroup.add(adcsBoard);
 
-// ADCS: Header connectors along two edges (visible in photo)
+// ADCS: Header strip along bottom edge (+Z)
 const adcsHeaderBottom = new THREE.Mesh(
   new THREE.BoxGeometry(pcbW * 0.85, 0.02, 0.035),
   connBlackMat
 );
-adcsHeaderBottom.position.set(0, boardY.adcs + 0.016, pcbW * 0.42);
+adcsHeaderBottom.position.set(0, topY(boardY.adcs) + 0.01, pcbW * 0.42);
 esatGroup.add(adcsHeaderBottom);
 
+// ADCS: Header strip along right edge (+X)
 const adcsHeaderRight = new THREE.Mesh(
-  new THREE.BoxGeometry(0.035, 0.02, pcbW * 0.6),
+  new THREE.BoxGeometry(0.035, 0.02, pcbW * 0.55),
   connBlackMat
 );
-adcsHeaderRight.position.set(pcbW * 0.42, boardY.adcs + 0.016, -0.05);
+adcsHeaderRight.position.set(pcbW * 0.42, topY(boardY.adcs) + 0.01, -0.02);
 esatGroup.add(adcsHeaderRight);
+
+// ADCS: Small corner IC (driver chip, top-left area)
+const adcsIc = new THREE.Mesh(
+  new THREE.BoxGeometry(0.03, 0.007, 0.025),
+  chipBlackMat
+);
+adcsIc.position.set(-pcbW * 0.32, topY(boardY.adcs) + 0.003, -pcbW * 0.32);
+esatGroup.add(adcsIc);
 
 // ── Reaction Wheel (large silver disc on ADCS board) ──
 
@@ -512,16 +644,38 @@ for (let i = 0; i < 5; i++) {
 wheelGroup.position.set(0, boardY.adcs + pcbThick / 2 + wheelH / 2 + 0.003, 0);
 esatGroup.add(wheelGroup);
 
-// ── Battery / Magnetorquer (black cylinder on right side, visible in photos) ──
+// ── Magnetorquer (black cylinder, visible inside frame in reference photos) ──
+// Positioned between OBC and ADCS level, along the +X side, NOT clipping panels
 
-const battR = SIZE * 0.06;
-const battLen = SIZE * 0.75;
-const battGeo = new THREE.CylinderGeometry(battR, battR, battLen, 16);
-const battery = new THREE.Mesh(battGeo, blackMat);
-battery.rotation.z = Math.PI / 2;
-battery.position.set(HALF - RAIL - battR * 1.5, SIZE * 0.35, 0);
-battery.castShadow = true;
-esatGroup.add(battery);
+const magR = SIZE * 0.05;
+const magLen = SIZE * 0.6;
+const magGeo = new THREE.CylinderGeometry(magR, magR, magLen, 16);
+
+// Magnetorquer runs along Z axis, on the right side between boards
+const magnetorquer = new THREE.Mesh(magGeo, blackMat);
+magnetorquer.rotation.x = Math.PI / 2;  // lay along Z
+magnetorquer.position.set(
+  HALF - RAIL - panelThick - magR - 0.01,  // inside the solar panel
+  (boardY.obc + boardY.adcs) / 2,           // between OBC and ADCS
+  0
+);
+magnetorquer.castShadow = true;
+esatGroup.add(magnetorquer);
+
+// End caps (silver)
+for (const zOff of [-magLen / 2, magLen / 2]) {
+  const cap = new THREE.Mesh(
+    new THREE.CylinderGeometry(magR * 1.05, magR * 1.05, 0.008, 16),
+    chipSilverMat
+  );
+  cap.rotation.x = Math.PI / 2;
+  cap.position.set(
+    HALF - RAIL - panelThick - magR - 0.01,
+    (boardY.obc + boardY.adcs) / 2,
+    zOff
+  );
+  esatGroup.add(cap);
+}
 
 // ── LED Indicators ──
 
