@@ -1033,6 +1033,35 @@ function drawGraph(g, now = currentTime) {
     ctx.stroke();
   }
 
+  // Anomaly red-band highlights: draw semi-transparent red background
+  // behind regions where anomaly_level is WARNING or HIGH
+  if (frames.length > 0 && frames[0].anomaly_level !== undefined) {
+    let bandStart = null;
+    for (let i = 0; i < frames.length; i++) {
+      const f = frames[i];
+      const level = f.anomaly_level || "NOMINAL";
+      const isAnomaly = level === "WARNING" || level === "HIGH";
+
+      if (isAnomaly && bandStart === null) {
+        bandStart = f.t;
+      } else if (!isAnomaly && bandStart !== null) {
+        // Draw band from bandStart to previous frame time
+        const x1 = xOf(bandStart);
+        const x2 = xOf(frames[i - 1].t);
+        ctx.fillStyle = level === "HIGH" ? "rgba(217, 48, 37, 0.15)" : "rgba(255, 152, 0, 0.12)";
+        ctx.fillRect(x1, pad.t, x2 - x1, ph);
+        bandStart = null;
+      }
+    }
+    // Close open band at end
+    if (bandStart !== null) {
+      const x1 = xOf(bandStart);
+      const x2 = xOf(frames[frames.length - 1].t);
+      ctx.fillStyle = "rgba(217, 48, 37, 0.15)";
+      ctx.fillRect(x1, pad.t, x2 - x1, ph);
+    }
+  }
+
   // Draw data line
   const gIdx = graphs.indexOf(g);
   ctx.strokeStyle = GRAPH_COLORS[gIdx % GRAPH_COLORS.length];
@@ -1157,19 +1186,75 @@ const loading = document.getElementById("loading");
 const freqBadge = document.getElementById("freq-badge");
 const liveBtn = document.getElementById("live-btn");
 const liveStatus = document.getElementById("live-status");
+const anomalyStatusEl = document.getElementById("anomaly-status");
+const anomalyScoresEl = document.getElementById("anomaly-scores");
+
+// ─── Anomaly Status ──────────────────────────────────────────────────────────
+
+const ANOMALY_COLORS = {
+  NOMINAL:  { bg: "nominal",  text: "NOMINAL" },
+  ADVISORY: { bg: "advisory", text: "ADVISORY" },
+  WARNING:  { bg: "warning",  text: "WARNING" },
+  HIGH:     { bg: "high",     text: "HIGH CONFIDENCE" },
+};
+
+function updateAnomalyStatus(frame) {
+  if (!frame) {
+    anomalyStatusEl.style.display = "none";
+    anomalyScoresEl.style.display = "none";
+    return;
+  }
+
+  const level = frame.anomaly_level || "NOMINAL";
+  const adcs = frame.adcs_anomaly_score ?? 0;
+  const eps = frame.eps_anomaly_score ?? 0;
+  const hasScores = frame.anomaly_level !== undefined;
+
+  if (!hasScores) {
+    anomalyStatusEl.style.display = "none";
+    anomalyScoresEl.style.display = "none";
+    return;
+  }
+
+  const style = ANOMALY_COLORS[level] || ANOMALY_COLORS.NOMINAL;
+  anomalyStatusEl.className = style.bg;
+  anomalyStatusEl.textContent = style.text;
+  anomalyStatusEl.style.display = "inline";
+
+  anomalyScoresEl.textContent = `ADCS: ${(adcs * 100).toFixed(1)}% | EPS: ${(eps * 100).toFixed(1)}%`;
+  anomalyScoresEl.style.display = "inline";
+}
 
 // ─── Scenario Loading ──────────────────────────────────────────────────────────
 
-const SCENARIO_LIST = [
+const BASELINE_SCENARIOS = [
   "idle", "manual_clockwise", "manual_ccw",
   "reaction_wheel", "magnetorquers", "charging",
 ];
 
-for (const s of SCENARIO_LIST) {
+const ANOMALOUS_SCENARIOS = [
+  { value: "obc_anomaly", label: "OBC Anomaly" },
+  { value: "turntable_anomaly", label: "Turntable Anomaly" },
+];
+
+// Populate scenario dropdown with optgroups
+const baselineGroup = scenarioSelect.querySelector('optgroup[label="Baseline"]');
+const anomalousGroup = scenarioSelect.querySelector('optgroup[label="Anomalous"]');
+
+for (const s of BASELINE_SCENARIOS) {
   const opt = document.createElement("option");
   opt.value = s;
   opt.textContent = s.replace(/_/g, " ");
-  scenarioSelect.appendChild(opt);
+  if (baselineGroup) baselineGroup.appendChild(opt);
+  else scenarioSelect.appendChild(opt);
+}
+
+for (const s of ANOMALOUS_SCENARIOS) {
+  const opt = document.createElement("option");
+  opt.value = s.value;
+  opt.textContent = s.label;
+  if (anomalousGroup) anomalousGroup.appendChild(opt);
+  else scenarioSelect.appendChild(opt);
 }
 
 scenarioSelect.addEventListener("change", async () => {
@@ -1472,6 +1557,7 @@ liveBtn.addEventListener("click", () => {
     currentTime = 0;
     scenarioSelect.value = "";
     freqBadge.style.display = "none";
+    updateAnomalyStatus(null);
     drawAllGraphs();
 
     termClear();
@@ -1528,18 +1614,30 @@ function animate() {
       const wheelRadPerSec = ((frame.wheel_speed || 0) * 2 * Math.PI) / 60;
       wheelGroup.rotation.y += wheelRadPerSec * dt;
 
-      // Body yaw from integrated gyroscope data (unwrapped, no 360° artifacts)
+      // Body yaw from integrated gyroscope data (unwrapped, no 360 artifacts)
       const targetYaw = THREE.MathUtils.degToRad(frame.integrated_yaw ?? frame.magnetic_angle ?? 0);
       // Smooth toward target (handles both scrubbing and playback)
       let diff = targetYaw - esatGroup.rotation.y;
       esatGroup.rotation.y += diff * Math.min(1, dt * 8);
 
-      // LEDs
-      ledGreenMat.emissiveIntensity = 0.4 + Math.sin(Date.now() * 0.003) * 0.15;
-      ledYellowMat.emissiveIntensity = Math.abs(frame.wheel_speed || 0) > 10 ? 0.6 : 0.03;
+      // Update anomaly status in header
+      updateAnomalyStatus(frame);
+
+      // LEDs — anomaly level overrides normal LED logic
+      const anomalyLevel = frame.anomaly_level || "NOMINAL";
+      ledGreenMat.emissiveIntensity = anomalyLevel === "NOMINAL"
+        ? 0.4 + Math.sin(Date.now() * 0.003) * 0.15
+        : 0.05;
+      ledYellowMat.emissiveIntensity =
+        anomalyLevel === "ADVISORY" || anomalyLevel === "WARNING"
+          ? 0.6 + Math.sin(Date.now() * 0.005) * 0.3
+          : (Math.abs(frame.wheel_speed || 0) > 10 ? 0.6 : 0.03);
       ledRedMat.emissiveIntensity =
-        (frame.battery_soc || 100) < 20 || Math.abs(frame.wheel_speed || 0) > 8000
-          ? 0.8 : 0.03;
+        anomalyLevel === "HIGH"
+          ? 0.8 + Math.sin(Date.now() * 0.008) * 0.2
+          : anomalyLevel === "WARNING"
+            ? 0.4
+            : ((frame.battery_soc || 100) < 20 || Math.abs(frame.wheel_speed || 0) > 8000 ? 0.8 : 0.03);
     }
   }
 

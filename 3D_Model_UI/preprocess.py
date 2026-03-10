@@ -1,16 +1,22 @@
-"""Convert XLSX telemetry + command logs to JSON for the 3D visualizer."""
+"""Convert XLSX telemetry + command logs to JSON for the 3D visualizer.
+
+Also scores each frame with the ML anomaly detection models (if available)
+so that recording playback shows anomaly highlights identically to live mode.
+"""
 
 import json, sys
 from pathlib import Path
+import numpy as np
 import pandas as pd
 
-# Add parent dir so we can import parse_telemetry
+# Add parent dir so we can import parse_telemetry and ml_pipeline
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from parse_telemetry import load_telemetry
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
-TEL_DIR = Path(__file__).resolve().parent.parent / "telemetry"
-CMD_DIR = Path(__file__).resolve().parent.parent / "commands"
+BASELINE_TEL_DIR = Path(__file__).resolve().parent.parent / "data" / "telemetry" / "baseline"
+ANOMALOUS_TEL_DIR = Path(__file__).resolve().parent.parent / "data" / "telemetry" / "anomalous"
+CMD_DIR = Path(__file__).resolve().parent.parent / "data" / "commands"
 
 SCENARIOS = {
     "idle1":             "idle",
@@ -19,6 +25,12 @@ SCENARIOS = {
     "reaction_wheel":    "reaction_wheel",
     "magnetorquers":     "magnetorquers",
     "charging":          "charging",
+}
+
+# Anomalous scenarios mapped by filename fragment -> output name
+ANOMALOUS_SCENARIOS = {
+    "Actuator-Data-Collection-OBC-Anomalies": "obc_anomaly",
+    "Physical-Turntable-Anomalies": "turntable_anomaly",
 }
 
 CMD_FILES = {
@@ -80,6 +92,13 @@ def _match_scenario(filename):
     return None
 
 
+def _match_anomalous_scenario(filename):
+    for key, name in ANOMALOUS_SCENARIOS.items():
+        if key in filename:
+            return name
+    return None
+
+
 def _parse_commands(cmd_path, t0):
     df = pd.read_excel(cmd_path, header=None)
     rows = df[0].astype(str).tolist()
@@ -123,7 +142,7 @@ def _num(val):
 
 
 def _unwrap_angle(angles):
-    """Unwrap a sequence of 0-360° angles into a continuous signal."""
+    """Unwrap a sequence of 0-360 angles into a continuous signal."""
     out = [angles[0]]
     for i in range(1, len(angles)):
         diff = angles[i] - angles[i - 1]
@@ -137,15 +156,7 @@ def _unwrap_angle(angles):
 
 
 def _compute_integrated_yaw(frames):
-    """Compute integrated_yaw from gyro + magnetometer for any dataset.
-
-    Works generically:
-    - Unwraps magnetic_angle to remove 360° jumps
-    - Auto-detects whether rotational_speed needs sign inversion
-      by correlating gyro-integrated deltas with unwrapped angle deltas
-    - Integrates gyro for smooth rotation, blending with magnetometer
-      to correct long-term drift (complementary filter)
-    """
+    """Compute integrated_yaw from gyro + magnetometer for any dataset."""
     mag_angles = [f.get("magnetic_angle", 0.0) for f in frames]
     rot_speeds = [f.get("rotational_speed", 0.0) for f in frames]
 
@@ -153,7 +164,6 @@ def _compute_integrated_yaw(frames):
     unwrapped = _unwrap_angle(mag_angles)
 
     # Step 2: Auto-detect gyro sign convention
-    # Correlate gyro-implied deltas with actual angle deltas
     corr_pos = 0.0
     corr_neg = 0.0
     for i in range(1, len(frames)):
@@ -166,26 +176,92 @@ def _compute_integrated_yaw(frames):
         corr_neg += angle_delta * (-gyro_delta)
     sign = -1.0 if corr_neg > corr_pos else 1.0
 
-    # Step 3: Integrate gyro with complementary filter blending toward
-    # unwrapped magnetometer. Alpha controls how fast we correct drift:
-    # 0 = pure gyro (drifts), 1 = pure magnetometer (wrapping issues at high rate).
-    # Low alpha gives smooth rotation with gradual drift correction.
-    alpha = 0.02  # blend 2% toward magnetometer each sample
+    # Step 3: Complementary filter
+    alpha = 0.02
     yaw = unwrapped[0]
     frames[0]["integrated_yaw"] = round(yaw, 2)
 
     for i in range(1, len(frames)):
         dt = frames[i]["t"] - frames[i - 1]["t"]
-        # Gyro integration step
         yaw += sign * rot_speeds[i] * dt
-        # Blend toward unwrapped magnetometer to correct drift
         mag_err = unwrapped[i] - yaw
         yaw += alpha * mag_err
         frames[i]["integrated_yaw"] = round(yaw, 2)
 
 
-def process_scenario(tlm_path):
-    scenario = _match_scenario(tlm_path.name)
+def _score_frames_with_ml(frames, tlm_path):
+    """Score frames with ML models and bake anomaly fields into each frame.
+
+    Adds adcs_anomaly_score, eps_anomaly_score, and anomaly_level to each frame.
+    Falls back to all-zeros if ML models aren't available.
+    """
+    try:
+        from ml_pipeline.live_inference import (
+            load_models,
+            score_rows_proba,
+            determine_alert_level,
+        )
+        from ml_pipeline.data_loader import PACKET_FEATURE_MAP
+
+        bundles = load_models(exit_on_error=False)
+    except (ImportError, FileNotFoundError) as e:
+        print(f"    ML scoring unavailable ({e}), setting scores to 0")
+        for f in frames:
+            f["adcs_anomaly_score"] = 0.0
+            f["eps_anomaly_score"] = 0.0
+            f["anomaly_level"] = "NOMINAL"
+        return
+
+    # Load raw telemetry for ML scoring (needs full columns, not just the subset)
+    df_raw = pd.read_excel(tlm_path, header=2)
+
+    # Score ADCS rows
+    adcs_probs = score_rows_proba(df_raw, bundles, "ADCS_PACKET")
+    # Score EPS rows
+    eps_probs = score_rows_proba(df_raw, bundles, "EPS_PACKET")
+
+    # The ADCS rows in df_raw correspond to merged frames (since we merge ADCS+EPS
+    # by time in process_scenario). Map ADCS scores to frames by position.
+    n_frames = len(frames)
+    n_adcs = len(adcs_probs)
+    n_eps = len(eps_probs)
+
+    for i, f in enumerate(frames):
+        # Map frame index to ADCS/EPS score index (they may have different counts)
+        adcs_idx = int(i * n_adcs / n_frames) if n_adcs > 0 else -1
+        eps_idx = int(i * n_eps / n_frames) if n_eps > 0 else -1
+
+        adcs_score = float(adcs_probs[min(adcs_idx, n_adcs - 1)]) if adcs_idx >= 0 else 0.0
+        eps_score = float(eps_probs[min(eps_idx, n_eps - 1)]) if eps_idx >= 0 else 0.0
+
+        f["adcs_anomaly_score"] = round(adcs_score, 4)
+        f["eps_anomaly_score"] = round(eps_score, 4)
+
+        # Determine per-frame alert level using thresholds from model bundles
+        adcs_threshold = bundles.get("ADCS_PACKET", {}).get("xgb", {}).get("threshold", 0.5) if "ADCS_PACKET" in bundles else 0.5
+        eps_threshold = bundles.get("EPS_PACKET", {}).get("xgb", {}).get("threshold", 0.5) if "EPS_PACKET" in bundles else 0.5
+
+        adcs_anomalous = adcs_score >= adcs_threshold
+        eps_anomalous = eps_score >= eps_threshold
+
+        if adcs_anomalous and eps_anomalous:
+            f["anomaly_level"] = "HIGH"
+        elif adcs_anomalous:
+            f["anomaly_level"] = "WARNING"
+        elif adcs_score > adcs_threshold * 0.5 or eps_score > eps_threshold * 0.5:
+            f["anomaly_level"] = "ADVISORY"
+        else:
+            f["anomaly_level"] = "NOMINAL"
+
+    scored_count = sum(1 for f in frames if f["anomaly_level"] != "NOMINAL")
+    print(f"    ML scoring: {scored_count}/{n_frames} frames flagged")
+
+
+def process_scenario(tlm_path, scenario_name=None):
+    if scenario_name is None:
+        scenario = _match_scenario(tlm_path.name)
+    else:
+        scenario = scenario_name
     if scenario is None:
         print(f"  Skipping {tlm_path.name}")
         return
@@ -225,20 +301,14 @@ def process_scenario(tlm_path):
             frame[KEY_MAP[col]] = _num(row.get(col))
         frames.append(frame)
 
-    # Compute integrated_yaw: a continuous unwrapped yaw angle for the 3D model.
-    # Uses two data sources, handling any dataset generically:
-    #   1. ADCS_MAGNETIC_ANGLE  — magnetometer heading (absolute, 0-360°, wraps)
-    #   2. ADCS_ROTATIONAL_SPEED — gyroscope rate (deg/s, continuous)
-    #
-    # Strategy:
-    #   - Unwrap magnetic_angle to remove 360° discontinuities
-    #   - Auto-detect gyro sign convention by correlating with unwrapped angle
-    #   - Integrate gyro rate for smooth inter-frame motion
-    #   - Blend with unwrapped magnetometer to prevent gyro drift
+    # Compute integrated_yaw
     if len(frames) >= 2:
         _compute_integrated_yaw(frames)
     elif frames:
         frames[0]["integrated_yaw"] = frames[0].get("magnetic_angle", 0.0)
+
+    # ML anomaly scoring
+    _score_frames_with_ml(frames, tlm_path)
 
     # Parse commands
     commands = []
@@ -268,6 +338,17 @@ def process_scenario(tlm_path):
             "min": round(min(yaw_vals), 2),
             "max": round(max(yaw_vals), 2),
         }
+    # Add anomaly score signals
+    signals["adcs_anomaly_score"] = {
+        "label": "ADCS Anomaly Score",
+        "min": 0,
+        "max": 1,
+    }
+    signals["eps_anomaly_score"] = {
+        "label": "EPS Anomaly Score",
+        "min": 0,
+        "max": 1,
+    }
 
     # Compute sample frequency
     if len(frames) > 1:
@@ -293,6 +374,17 @@ def process_scenario(tlm_path):
 
 if __name__ == "__main__":
     print("Preprocessing telemetry -> JSON")
-    for tlm in sorted(TEL_DIR.glob("*.xlsx")):
+
+    # Process baseline scenarios (1 Hz recordings)
+    for tlm in sorted(BASELINE_TEL_DIR.glob("*.xlsx")):
         process_scenario(tlm)
+
+    # Process anomalous scenarios
+    for tlm in sorted(ANOMALOUS_TEL_DIR.glob("*.xlsx")):
+        scenario_name = _match_anomalous_scenario(tlm.name)
+        if scenario_name:
+            process_scenario(tlm, scenario_name=scenario_name)
+        else:
+            print(f"  Skipping anomalous file {tlm.name} (no matching scenario)")
+
     print("\nDone!")

@@ -180,6 +180,30 @@
   #live-status.disconnected { background: #fce8e6; color: #c5221f; }
   #live-status.connecting { background: #fef7e0; color: #b06000; }
 
+  /* Anomaly status indicator */
+  #anomaly-status {
+    font-size: 12px;
+    font-weight: 700;
+    padding: 3px 12px;
+    border-radius: 10px;
+    display: none;
+    letter-spacing: 0.3px;
+  }
+  #anomaly-status.nominal { background: #e6f4ea; color: #137333; }
+  #anomaly-status.advisory { background: #fef7e0; color: #b06000; }
+  #anomaly-status.warning { background: #fce8e6; color: #e37400; }
+  #anomaly-status.high { background: #d93025; color: #fff; animation: anomaly-pulse 1s infinite; }
+  @keyframes anomaly-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.6; }
+  }
+  #anomaly-scores {
+    font-size: 11px;
+    font-family: 'Consolas', monospace;
+    color: #666;
+    display: none;
+  }
+
   /* Timeline */
   .timeline-row {
     display: flex;
@@ -281,6 +305,8 @@
   <h1>ESAT TELEMETRY SIMULATOR</h1>
   <span class="badge">3D Interactive</span>
   <span id="live-status" class="badge" style="display:none;"></span>
+  <span id="anomaly-status"></span>
+  <span id="anomaly-scores"></span>
 </div>
 
 <div id="main">
@@ -324,6 +350,10 @@
   <div class="controls-row">
     <select id="scenario-select" class="ctrl">
       <option value="">-- Select Scenario --</option>
+      <optgroup label="Baseline">
+      </optgroup>
+      <optgroup label="Anomalous">
+      </optgroup>
     </select>
     <button id="live-btn" class="ctrl">LIVE</button>
     <button id="play-btn" class="ctrl">&#9654; Play</button>

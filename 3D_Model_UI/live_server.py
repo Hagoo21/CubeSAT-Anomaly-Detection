@@ -1,16 +1,31 @@
-"""WebSocket bridge: polls COSMOS JSON-RPC API and streams telemetry to the 3D visualizer."""
+"""WebSocket bridge: polls COSMOS JSON-RPC API, scores anomalies with ML models,
+and streams enriched telemetry to the 3D visualizer."""
 
 import argparse
 import asyncio
 import json
 import logging
+import os
+import sys
 import time
+from collections import deque
 
 import requests
 import websockets
 
 # Reuse KEY_MAP from preprocess so field names stay consistent
 from preprocess import KEY_MAP, ADCS_COLS, EPS_COLS
+
+# Add project root so ml_pipeline imports work
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+import numpy as np
+import pandas as pd
+from ml_pipeline.live_inference import (
+    load_models,
+    score_dataframe,
+    determine_alert_level,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger("live")
@@ -24,12 +39,34 @@ for cosmos_name, short_key in KEY_MAP.items():
     label = cosmos_name.replace("ADCS_", "").replace("EPS_", "").replace("_", " ").title()
     SIGNALS[short_key] = {"label": label, "min": 0, "max": 100}
 SIGNALS["integrated_yaw"] = {"label": "Integrated Yaw (Gyro)", "min": 0, "max": 360}
+SIGNALS["adcs_anomaly_score"] = {"label": "ADCS Anomaly Score", "min": 0, "max": 1}
+SIGNALS["eps_anomaly_score"] = {"label": "EPS Anomaly Score", "min": 0, "max": 1}
+
+
+# ─── ML Model Loading ──────────────────────────────────────────────────────────
+
+_ml_bundles = None
+
+
+def init_ml_models():
+    """Load ML model bundles at startup. Non-fatal if models are missing."""
+    global _ml_bundles
+    try:
+        _ml_bundles = load_models(exit_on_error=False)
+        log.info(f"ML models loaded: {list(_ml_bundles.keys())}")
+    except FileNotFoundError as e:
+        log.warning(f"ML models not available: {e}")
+        log.warning("Anomaly scoring disabled — run train_xgboost.py and train_isolation_forest.py first.")
+        _ml_bundles = None
 
 
 # ─── COSMOS JSON-RPC helpers ────────────────────────────────────────────────────
 
 _rpc_id = 0
 _config = {"password": None}
+
+# Reverse KEY_MAP: short_key -> COSMOS column name
+_REV_KEY_MAP = {v: k for k, v in KEY_MAP.items()}
 
 
 def cosmos_rpc(method, params):
@@ -72,6 +109,60 @@ def _num(val):
         return round(float(val), 3)
     except (TypeError, ValueError):
         return 0.0
+
+
+# ─── ML Scoring Buffer ─────────────────────────────────────────────────────────
+
+# Keep a rolling buffer of raw COSMOS frames (with full column names) for scoring
+SCORE_BUFFER_SIZE = 10
+_raw_adcs_buffer = deque(maxlen=SCORE_BUFFER_SIZE)
+_raw_eps_buffer = deque(maxlen=SCORE_BUFFER_SIZE)
+
+
+def build_raw_row(cosmos_packet_data, packet_type_name):
+    """Convert COSMOS get_tlm_packet response to a dict with original column names + PACKET."""
+    row = {"PACKET": packet_type_name}
+    for item_name, value, *_ in cosmos_packet_data:
+        row[item_name] = _num(value)
+    return row
+
+
+def score_live_frame(adcs_raw_data, eps_raw_data):
+    """Score the latest buffered frames and return anomaly scores + alert level.
+
+    Returns dict with adcs_anomaly_score, eps_anomaly_score, anomaly_level.
+    """
+    if _ml_bundles is None:
+        return {"adcs_anomaly_score": 0.0, "eps_anomaly_score": 0.0, "anomaly_level": "NOMINAL"}
+
+    # Build ADCS row and add to buffer
+    adcs_row = build_raw_row(adcs_raw_data, "ADCS_PACKET")
+    _raw_adcs_buffer.append(adcs_row)
+
+    # Build EPS row and add to buffer
+    eps_row = build_raw_row(eps_raw_data, "EPS_PACKET")
+    _raw_eps_buffer.append(eps_row)
+
+    # Build combined DataFrame (both packet types) from buffers
+    all_rows = list(_raw_adcs_buffer) + list(_raw_eps_buffer)
+    df_raw = pd.DataFrame(all_rows)
+
+    # Score using the existing score_dataframe function
+    try:
+        results = score_dataframe(df_raw, _ml_bundles, filename="live")
+        alert_level = determine_alert_level(results)
+
+        adcs_score = results.get("ADCS_PACKET", {}).get("xgb_mean_prob", 0.0)
+        eps_score = results.get("EPS_PACKET", {}).get("xgb_mean_prob", 0.0)
+
+        return {
+            "adcs_anomaly_score": round(adcs_score, 4),
+            "eps_anomaly_score": round(eps_score, 4),
+            "anomaly_level": alert_level,
+        }
+    except Exception as e:
+        log.debug(f"ML scoring error: {e}")
+        return {"adcs_anomaly_score": 0.0, "eps_anomaly_score": 0.0, "anomaly_level": "NOMINAL"}
 
 
 # ─── Streaming complementary filter (same algorithm as preprocess.py) ───────────
@@ -162,7 +253,19 @@ async def handler(ws, target):
 
         while True:
             try:
-                frame = poll_cosmos(target)
+                # Fetch raw COSMOS data (keep raw for ML scoring)
+                adcs_raw = cosmos_rpc("get_tlm_packet", [target, "ADCS_PACKET"])
+                eps_raw = cosmos_rpc("get_tlm_packet", [target, "EPS_PACKET"])
+
+                # Build display frame with short keys
+                frame = {}
+                for item_name, value, *_ in adcs_raw:
+                    if item_name in KEY_MAP:
+                        frame[KEY_MAP[item_name]] = _num(value)
+                for item_name, value, *_ in eps_raw:
+                    if item_name in KEY_MAP:
+                        frame[KEY_MAP[item_name]] = _num(value)
+
                 t = round(time.monotonic() - t0, 2)
                 frame["t"] = t
 
@@ -170,6 +273,12 @@ async def handler(ws, target):
                 mag = frame.get("magnetic_angle", 0.0)
                 rot = frame.get("rotational_speed", 0.0)
                 frame["integrated_yaw"] = yaw_filter.update(mag, rot, t)
+
+                # ML anomaly scoring
+                anomaly = score_live_frame(adcs_raw, eps_raw)
+                frame["adcs_anomaly_score"] = anomaly["adcs_anomaly_score"]
+                frame["eps_anomaly_score"] = anomaly["eps_anomaly_score"]
+                frame["anomaly_level"] = anomaly["anomaly_level"]
 
                 await ws.send(json.dumps({"type": "frame", "data": frame}))
                 await ws.send(json.dumps({"type": "status", "cosmos": True, "msg": "Streaming"}))
@@ -194,6 +303,8 @@ async def handler(ws, target):
 
 
 async def main(target, host, port):
+    init_ml_models()
+
     log.info(f"Live telemetry server starting on ws://{host}:{port}")
     log.info(f"Target: {target}")
     log.info("Waiting for browser connections...")

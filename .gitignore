@@ -15,6 +15,12 @@ env/
 *.log
 output/
 
+# Allow model meta JSONs to be tracked
+!ml_pipeline/models/*_meta.json
+!ml_pipeline/outputs/*_summary.json
+# Allow scenario JSON files for 3D visualizer
+!3D_Model_UI/data/*.json
+
 # OS
 .DS_Store
 Thumbs.db
