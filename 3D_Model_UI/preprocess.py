@@ -122,6 +122,68 @@ def _num(val):
         return 0.0
 
 
+def _unwrap_angle(angles):
+    """Unwrap a sequence of 0-360° angles into a continuous signal."""
+    out = [angles[0]]
+    for i in range(1, len(angles)):
+        diff = angles[i] - angles[i - 1]
+        # Shortest-arc correction
+        if diff > 180:
+            diff -= 360
+        elif diff < -180:
+            diff += 360
+        out.append(out[-1] + diff)
+    return out
+
+
+def _compute_integrated_yaw(frames):
+    """Compute integrated_yaw from gyro + magnetometer for any dataset.
+
+    Works generically:
+    - Unwraps magnetic_angle to remove 360° jumps
+    - Auto-detects whether rotational_speed needs sign inversion
+      by correlating gyro-integrated deltas with unwrapped angle deltas
+    - Integrates gyro for smooth rotation, blending with magnetometer
+      to correct long-term drift (complementary filter)
+    """
+    mag_angles = [f.get("magnetic_angle", 0.0) for f in frames]
+    rot_speeds = [f.get("rotational_speed", 0.0) for f in frames]
+
+    # Step 1: Unwrap magnetometer angle
+    unwrapped = _unwrap_angle(mag_angles)
+
+    # Step 2: Auto-detect gyro sign convention
+    # Correlate gyro-implied deltas with actual angle deltas
+    corr_pos = 0.0
+    corr_neg = 0.0
+    for i in range(1, len(frames)):
+        dt = frames[i]["t"] - frames[i - 1]["t"]
+        if dt <= 0:
+            continue
+        angle_delta = unwrapped[i] - unwrapped[i - 1]
+        gyro_delta = rot_speeds[i] * dt
+        corr_pos += angle_delta * gyro_delta
+        corr_neg += angle_delta * (-gyro_delta)
+    sign = -1.0 if corr_neg > corr_pos else 1.0
+
+    # Step 3: Integrate gyro with complementary filter blending toward
+    # unwrapped magnetometer. Alpha controls how fast we correct drift:
+    # 0 = pure gyro (drifts), 1 = pure magnetometer (wrapping issues at high rate).
+    # Low alpha gives smooth rotation with gradual drift correction.
+    alpha = 0.02  # blend 2% toward magnetometer each sample
+    yaw = unwrapped[0]
+    frames[0]["integrated_yaw"] = round(yaw, 2)
+
+    for i in range(1, len(frames)):
+        dt = frames[i]["t"] - frames[i - 1]["t"]
+        # Gyro integration step
+        yaw += sign * rot_speeds[i] * dt
+        # Blend toward unwrapped magnetometer to correct drift
+        mag_err = unwrapped[i] - yaw
+        yaw += alpha * mag_err
+        frames[i]["integrated_yaw"] = round(yaw, 2)
+
+
 def process_scenario(tlm_path):
     scenario = _match_scenario(tlm_path.name)
     if scenario is None:
@@ -163,6 +225,21 @@ def process_scenario(tlm_path):
             frame[KEY_MAP[col]] = _num(row.get(col))
         frames.append(frame)
 
+    # Compute integrated_yaw: a continuous unwrapped yaw angle for the 3D model.
+    # Uses two data sources, handling any dataset generically:
+    #   1. ADCS_MAGNETIC_ANGLE  — magnetometer heading (absolute, 0-360°, wraps)
+    #   2. ADCS_ROTATIONAL_SPEED — gyroscope rate (deg/s, continuous)
+    #
+    # Strategy:
+    #   - Unwrap magnetic_angle to remove 360° discontinuities
+    #   - Auto-detect gyro sign convention by correlating with unwrapped angle
+    #   - Integrate gyro rate for smooth inter-frame motion
+    #   - Blend with unwrapped magnetometer to prevent gyro drift
+    if len(frames) >= 2:
+        _compute_integrated_yaw(frames)
+    elif frames:
+        frames[0]["integrated_yaw"] = frames[0].get("magnetic_angle", 0.0)
+
     # Parse commands
     commands = []
     cmd_key = CMD_FILES.get(scenario)
@@ -182,6 +259,14 @@ def process_scenario(tlm_path):
             "label": col.replace("ADCS_", "").replace("EPS_", "").replace("_", " ").title(),
             "min": round(min(vals), 2),
             "max": round(max(vals), 2),
+        }
+    # Add integrated_yaw to signals
+    if frames and "integrated_yaw" in frames[0]:
+        yaw_vals = [f["integrated_yaw"] for f in frames]
+        signals["integrated_yaw"] = {
+            "label": "Integrated Yaw (Gyro)",
+            "min": round(min(yaw_vals), 2),
+            "max": round(max(yaw_vals), 2),
         }
 
     # Compute sample frequency

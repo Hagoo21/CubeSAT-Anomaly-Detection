@@ -785,8 +785,29 @@ const GRAPH_PAD = { l: 50, r: 12, t: 10, b: 22 };
 function getFullRange(g) {
   if (!scenarioData || !g.signal) return null;
   const frames = scenarioData.frames;
+  if (frames.length === 0) return null;
   const sig = scenarioData.signals[g.signal];
   if (!sig) return null;
+
+  if (liveMode && frames.length > 0) {
+    // Live mode: 60s trailing window with dynamic y-axis from visible data
+    const maxT = frames[frames.length - 1].t;
+    const tMin = Math.max(0, maxT - 60);
+    const tMax = maxT;
+    // Compute y range from visible frames only
+    let yMin = Infinity, yMax = -Infinity;
+    for (const f of frames) {
+      if (f.t < tMin) continue;
+      const v = f[g.signal] ?? 0;
+      if (v < yMin) yMin = v;
+      if (v > yMax) yMax = v;
+    }
+    if (!isFinite(yMin)) { yMin = sig.min; yMax = sig.max; }
+    if (yMin === yMax) { yMin -= 1; yMax += 1; }
+    const yPad = (yMax - yMin) * 0.08;
+    return { tMin, tMax, yMin: yMin - yPad, yMax: yMax + yPad };
+  }
+
   const maxT = frames[frames.length - 1].t;
   let yMin = sig.min, yMax = sig.max;
   if (yMin === yMax) { yMin -= 1; yMax += 1; }
@@ -1120,6 +1141,13 @@ let playSpeed = 1;
 const SPEEDS = [1, 2, 4, 8];
 let speedIdx = 0;
 
+// Live mode state
+let liveMode = false;
+let liveWs = null;
+let liveFrames = [];          // rolling buffer, max 300 (5 min at 1 Hz)
+let liveSignals = null;
+let liveConnected = false;
+
 const scenarioSelect = document.getElementById("scenario-select");
 const playBtn = document.getElementById("play-btn");
 const speedBtn = document.getElementById("speed-btn");
@@ -1127,6 +1155,8 @@ const timeline = document.getElementById("timeline");
 const timeDisplay = document.getElementById("time-display");
 const loading = document.getElementById("loading");
 const freqBadge = document.getElementById("freq-badge");
+const liveBtn = document.getElementById("live-btn");
+const liveStatus = document.getElementById("live-status");
 
 // ─── Scenario Loading ──────────────────────────────────────────────────────────
 
@@ -1217,6 +1247,20 @@ timeline.addEventListener("input", () => {
 
 // ─── Interpolation ─────────────────────────────────────────────────────────────
 
+// Fields that wrap at 360° and need circular interpolation
+const ANGULAR_FIELDS = new Set(["magnetic_angle", "solar_angle", "target_attitude"]);
+
+// Circular lerp for 0-360° angles: always takes the shortest arc
+function angleLerp(a, b, frac) {
+  let diff = b - a;
+  if (diff > 180) diff -= 360;
+  if (diff < -180) diff += 360;
+  let result = a + diff * frac;
+  if (result < 0) result += 360;
+  if (result >= 360) result -= 360;
+  return result;
+}
+
 function getFrameAt(t) {
   if (!scenarioData || scenarioData.frames.length === 0) return null;
   const frames = scenarioData.frames;
@@ -1238,7 +1282,9 @@ function getFrameAt(t) {
   for (const key of Object.keys(a)) {
     if (key === "t") continue;
     const va = a[key] ?? 0, vb = b[key] ?? 0;
-    result[key] = va + (vb - va) * frac;
+    result[key] = ANGULAR_FIELDS.has(key)
+      ? angleLerp(va, vb, frac)
+      : va + (vb - va) * frac;
   }
   return result;
 }
@@ -1263,6 +1309,14 @@ function formatTime(seconds) {
 
 function updateDisplay() {
   if (!scenarioData) return;
+  if (liveMode) {
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    const ss = String(now.getSeconds()).padStart(2, "0");
+    timeDisplay.textContent = `LIVE ${hh}:${mm}:${ss}`;
+    return;
+  }
   const maxT = scenarioData.frames[scenarioData.frames.length - 1].t;
   timeline.value = currentTime;
   timeDisplay.textContent = `${formatTime(currentTime)} / ${formatTime(maxT)}`;
@@ -1287,6 +1341,145 @@ function checkCommandLog() {
   }
 }
 
+// ─── Live Telemetry Mode ────────────────────────────────────────────────────────
+
+function setLiveStatus(state, msg) {
+  liveStatus.style.display = "inline";
+  liveStatus.textContent = msg;
+  liveStatus.className = "badge " + state;
+}
+
+function connectLive() {
+  if (liveWs) return;
+  setLiveStatus("connecting", "Connecting...");
+
+  liveWs = new WebSocket("ws://localhost:8765");
+
+  liveWs.onopen = () => {
+    liveConnected = true;
+    setLiveStatus("connected", "LIVE");
+    termLog(termPrompt(`<span class="sys">Live telemetry mode activated</span>`));
+  };
+
+  liveWs.onmessage = (event) => {
+    const msg = JSON.parse(event.data);
+
+    if (msg.type === "signals") {
+      liveSignals = msg.signals;
+      // Set up scenarioData to point to liveFrames so existing graph/interpolation code works
+      scenarioData = {
+        scenario: "live",
+        frequency_hz: 1,
+        signals: liveSignals,
+        frames: liveFrames,
+        commands: [],
+      };
+      populateGraphDropdowns();
+      for (const g of graphs) g.view = null;
+      freqBadge.textContent = "1 Hz LIVE";
+      freqBadge.style.display = "inline";
+    }
+
+    if (msg.type === "frame") {
+      liveFrames.push(msg.data);
+      // Trim to 300 frames (5 min at 1 Hz)
+      if (liveFrames.length > 300) {
+        liveFrames.splice(0, liveFrames.length - 300);
+      }
+      currentTime = msg.data.t;
+
+      // Update signal min/max dynamically from received data
+      if (scenarioData && scenarioData.signals) {
+        for (const key of Object.keys(msg.data)) {
+          if (key === "t") continue;
+          const val = msg.data[key];
+          const sig = scenarioData.signals[key];
+          if (sig) {
+            if (val < sig.min) sig.min = val;
+            if (val > sig.max) sig.max = val;
+          }
+        }
+      }
+    }
+
+    if (msg.type === "status") {
+      if (msg.cosmos) {
+        setLiveStatus("connected", "LIVE");
+      } else {
+        setLiveStatus("disconnected", "No COSMOS");
+        termLog(termPrompt(`<span class="info">${msg.msg}</span>`));
+      }
+    }
+  };
+
+  liveWs.onclose = () => {
+    liveWs = null;
+    liveConnected = false;
+    if (liveMode) {
+      setLiveStatus("disconnected", "Reconnecting...");
+      termLog(termPrompt(`<span class="info">Connection lost, reconnecting...</span>`));
+      setTimeout(connectLive, 3000);
+    }
+  };
+
+  liveWs.onerror = () => {
+    setLiveStatus("disconnected", "Connection error");
+  };
+}
+
+function disconnectLive() {
+  if (liveWs) {
+    liveWs.onclose = null;  // prevent auto-reconnect
+    liveWs.close();
+    liveWs = null;
+  }
+  liveConnected = false;
+  liveFrames = [];
+  liveSignals = null;
+  liveStatus.style.display = "none";
+}
+
+liveBtn.addEventListener("click", () => {
+  liveMode = !liveMode;
+
+  if (liveMode) {
+    // Enter live mode
+    liveBtn.classList.add("active");
+    playing = false;
+    playBtn.textContent = "\u25B6 Play";
+    scenarioSelect.disabled = true;
+    playBtn.disabled = true;
+    speedBtn.disabled = true;
+    timeline.disabled = true;
+
+    termClear();
+    termLog(termPrompt(`<span class="sys">Entering live telemetry mode...</span>`));
+    termLog(termPrompt(`<span class="info">Connecting to ws://localhost:8765</span>`));
+
+    liveFrames = [];
+    connectLive();
+  } else {
+    // Exit live mode
+    liveBtn.classList.remove("active");
+    disconnectLive();
+    scenarioSelect.disabled = false;
+    playBtn.disabled = false;
+    speedBtn.disabled = false;
+    timeline.disabled = false;
+
+    // Restore to no scenario selected state
+    scenarioData = null;
+    currentTime = 0;
+    scenarioSelect.value = "";
+    freqBadge.style.display = "none";
+    drawAllGraphs();
+
+    termClear();
+    termLog(termPrompt(`<span class="sys">Live mode disconnected</span>`));
+    termLog(termPrompt(`<span class="info">Select a scenario to begin playback</span>`));
+  }
+});
+
 // ─── Animation Loop ────────────────────────────────────────────────────────────
 
 const clock = new THREE.Clock();
@@ -1297,7 +1490,17 @@ function animate() {
   const dt = clock.getDelta();
   controls.update();
 
-  if (playing && scenarioData) {
+  if (liveMode && liveFrames.length > 0) {
+    // In live mode, always use latest frame time
+    currentTime = liveFrames[liveFrames.length - 1].t;
+    updateDisplay();
+    graphRedrawTimer += dt;
+    if (graphRedrawTimer > 0.1) {
+      graphRedrawTimer = 0;
+      for (const g of graphs) g.view = null; // auto-scroll in live mode
+      drawAllGraphs();
+    }
+  } else if (playing && scenarioData) {
     const maxT = scenarioData.frames[scenarioData.frames.length - 1].t;
     currentTime += dt * playSpeed;
     if (currentTime >= maxT) {
@@ -1325,12 +1528,11 @@ function animate() {
       const wheelRadPerSec = ((frame.wheel_speed || 0) * 2 * Math.PI) / 60;
       wheelGroup.rotation.y += wheelRadPerSec * dt;
 
-      // Body yaw from magnetic angle
-      const targetYaw = THREE.MathUtils.degToRad(frame.magnetic_angle || 0);
+      // Body yaw from integrated gyroscope data (unwrapped, no 360° artifacts)
+      const targetYaw = THREE.MathUtils.degToRad(frame.integrated_yaw ?? frame.magnetic_angle ?? 0);
+      // Smooth toward target (handles both scrubbing and playback)
       let diff = targetYaw - esatGroup.rotation.y;
-      while (diff > Math.PI) diff -= 2 * Math.PI;
-      while (diff < -Math.PI) diff += 2 * Math.PI;
-      esatGroup.rotation.y += diff * Math.min(1, dt * 3);
+      esatGroup.rotation.y += diff * Math.min(1, dt * 8);
 
       // LEDs
       ledGreenMat.emissiveIntensity = 0.4 + Math.sin(Date.now() * 0.003) * 0.15;

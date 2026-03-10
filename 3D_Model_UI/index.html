@@ -166,6 +166,19 @@
     color: #fff;
     border-color: #1a73e8;
   }
+  #live-btn.active {
+    background: #d93025;
+    border-color: #d93025;
+    color: #fff;
+    animation: live-pulse 1.5s infinite;
+  }
+  @keyframes live-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.75; }
+  }
+  #live-status.connected { background: #e6f4ea; color: #137333; }
+  #live-status.disconnected { background: #fce8e6; color: #c5221f; }
+  #live-status.connecting { background: #fef7e0; color: #b06000; }
 
   /* Timeline */
   .timeline-row {
@@ -267,6 +280,7 @@
 <div id="header">
   <h1>ESAT TELEMETRY SIMULATOR</h1>
   <span class="badge">3D Interactive</span>
+  <span id="live-status" class="badge" style="display:none;"></span>
 </div>
 
 <div id="main">
@@ -311,6 +325,7 @@
     <select id="scenario-select" class="ctrl">
       <option value="">-- Select Scenario --</option>
     </select>
+    <button id="live-btn" class="ctrl">LIVE</button>
     <button id="play-btn" class="ctrl">&#9654; Play</button>
     <button id="speed-btn" class="ctrl" data-speed="1">1x</button>
     <span id="freq-badge" style="font-size:12px;color:#1a73e8;background:#e8f0fe;padding:2px 10px;border-radius:10px;font-weight:600;display:none;"></span>
