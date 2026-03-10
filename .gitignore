@@ -15,6 +15,10 @@ env/
 *.log
 output/
 
+# Allow model meta JSONs to be tracked
+!ml_pipeline/models/*_meta.json
+!ml_pipeline/outputs/*_summary.json
+
 # OS
 .DS_Store
 Thumbs.db
