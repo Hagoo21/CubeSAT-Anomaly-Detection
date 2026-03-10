@@ -46,26 +46,26 @@
     "EPS_SOLAR_PANEL_2_OUTPUT_CURRENT_LOCAL_DEV",
     "EPS_BATTERY_CURRENT_LOCAL_DEV"
   ],
-  "threshold": -0.49526,
-  "train_rows_normal": 525,
-  "val_rows": 456,
-  "test_rows": 761,
+  "threshold": -0.420343,
+  "train_rows_normal": 1544,
+  "val_rows": 712,
+  "test_rows": 1189,
   "val_metrics": {
-    "auc": 0.5629,
-    "f1": 0.8832,
-    "precision": 0.7908,
+    "auc": 0.5503,
+    "f1": 0.6552,
+    "precision": 0.4873,
     "recall": 1.0,
-    "accuracy": 0.8114,
-    "threshold": -0.49526,
-    "n_rows": 456
+    "accuracy": 0.5197,
+    "threshold": -0.420343,
+    "n_rows": 712
   },
   "test_metrics": {
-    "auc": 0.3611,
-    "f1": 0.8292,
-    "precision": 0.7111,
-    "recall": 0.9945,
-    "accuracy": 0.7083,
-    "threshold": -0.49526,
-    "n_rows": 761
+    "auc": 0.6316,
+    "f1": 0.6422,
+    "precision": 0.4729,
+    "recall": 1.0,
+    "accuracy": 0.492,
+    "threshold": -0.420343,
+    "n_rows": 1189
   }
 }

@@ -59,27 +59,27 @@
       "ADCS_SOLAR_ANGLE_ROLL_STD",
       "ADCS_SOLAR_ANGLE_DELTA"
     ],
-    "threshold": -0.486328,
-    "train_rows_normal": 513,
-    "val_rows": 440,
-    "test_rows": 736,
+    "threshold": -0.437464,
+    "train_rows_normal": 1528,
+    "val_rows": 694,
+    "test_rows": 1163,
     "val_metrics": {
-      "auc": 0.7179,
-      "f1": 0.8978,
-      "precision": 0.8146,
+      "auc": 0.5703,
+      "f1": 0.7239,
+      "precision": 0.5673,
       "recall": 1.0,
-      "accuracy": 0.8386,
-      "threshold": -0.486328,
-      "n_rows": 440
+      "accuracy": 0.6571,
+      "threshold": -0.437464,
+      "n_rows": 694
     },
     "test_metrics": {
-      "auc": 0.3779,
-      "f1": 0.8243,
-      "precision": 0.7068,
-      "recall": 0.9885,
-      "accuracy": 0.7011,
-      "threshold": -0.486328,
-      "n_rows": 736
+      "auc": 0.592,
+      "f1": 0.6888,
+      "precision": 0.5269,
+      "recall": 0.9943,
+      "accuracy": 0.5967,
+      "threshold": -0.437464,
+      "n_rows": 1163
     }
   },
   "EPS_PACKET": {
@@ -130,27 +130,27 @@
       "EPS_SOLAR_PANEL_2_OUTPUT_CURRENT_LOCAL_DEV",
       "EPS_BATTERY_CURRENT_LOCAL_DEV"
     ],
-    "threshold": -0.49526,
-    "train_rows_normal": 525,
-    "val_rows": 456,
-    "test_rows": 761,
+    "threshold": -0.420343,
+    "train_rows_normal": 1544,
+    "val_rows": 712,
+    "test_rows": 1189,
     "val_metrics": {
-      "auc": 0.5629,
-      "f1": 0.8832,
-      "precision": 0.7908,
+      "auc": 0.5503,
+      "f1": 0.6552,
+      "precision": 0.4873,
       "recall": 1.0,
-      "accuracy": 0.8114,
-      "threshold": -0.49526,
-      "n_rows": 456
+      "accuracy": 0.5197,
+      "threshold": -0.420343,
+      "n_rows": 712
     },
     "test_metrics": {
-      "auc": 0.3611,
-      "f1": 0.8292,
-      "precision": 0.7111,
-      "recall": 0.9945,
-      "accuracy": 0.7083,
-      "threshold": -0.49526,
-      "n_rows": 761
+      "auc": 0.6316,
+      "f1": 0.6422,
+      "precision": 0.4729,
+      "recall": 1.0,
+      "accuracy": 0.492,
+      "threshold": -0.420343,
+      "n_rows": 1189
     }
   },
   "OBC_PACKET": {
@@ -165,27 +165,27 @@
       "OBC_PROCESSOR_LOAD_ROLL_STD",
       "OBC_PROCESSOR_LOAD_DELTA"
     ],
-    "threshold": -0.5,
-    "train_rows_normal": 507,
-    "val_rows": 440,
-    "test_rows": 736,
+    "threshold": -0.504505,
+    "train_rows_normal": 1538,
+    "val_rows": 699,
+    "test_rows": 1169,
     "val_metrics": {
-      "auc": 0.5,
-      "f1": 0.0,
-      "precision": 0.0,
-      "recall": 0.0,
-      "accuracy": 0.2886,
-      "threshold": -0.5,
-      "n_rows": 440
+      "auc": 0.6801,
+      "f1": 0.77,
+      "precision": 0.626,
+      "recall": 1.0,
+      "accuracy": 0.7325,
+      "threshold": -0.504505,
+      "n_rows": 699
     },
     "test_metrics": {
-      "auc": 0.5,
-      "f1": 0.0,
-      "precision": 0.0,
-      "recall": 0.0,
-      "accuracy": 0.288,
-      "threshold": -0.5,
-      "n_rows": 736
+      "auc": 0.6857,
+      "f1": 0.7695,
+      "precision": 0.6253,
+      "recall": 1.0,
+      "accuracy": 0.7314,
+      "threshold": -0.504505,
+      "n_rows": 1169
     }
   }
 }

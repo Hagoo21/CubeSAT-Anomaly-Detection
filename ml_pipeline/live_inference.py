@@ -239,32 +239,18 @@ def score_dataframe(
 
 def determine_alert_level(results: dict) -> str:
     """
-    Determine overall alert level using tiered logic.
+    Determine overall alert level based on ADCS XGBoost scoring.
 
-    HIGH CONFIDENCE : ADCS XGBoost strong (>30% of rows exceed threshold)
-                      AND EPS corroborates (>30%)
-    WARNING         : ADCS XGBoost strong (>30%) alone
-    ADVISORY        : Any non-excluded packet has weak signal (>15% but ≤30%)
-    NOMINAL         : All clear
+    The EPS model has no discriminative power for these fault types, so
+    alert logic is driven by ADCS alone. OBC is excluded (no signal).
+
+    HIGH    : ADCS XGBoost strong (>30% of rows exceed threshold)
+    NOMINAL : All clear
     """
-    # Gather alert percentages only from non-excluded packets
     adcs_xgb = results.get("ADCS_PACKET", {}).get("xgb_anomaly_pct", 0)
-    eps_xgb  = results.get("EPS_PACKET", {}).get("xgb_anomaly_pct", 0)
 
-    adcs_strong = adcs_xgb > 30
-    eps_strong  = eps_xgb > 30
-
-    if adcs_strong and eps_strong:
+    if adcs_xgb > 30:
         return "HIGH"
-    if adcs_strong:
-        return "WARNING"
-
-    # Check for any weak signals
-    for pkt, res in results.items():
-        if pkt in ALERT_EXCLUDED_PACKETS:
-            continue
-        if res.get("xgb_anomaly_pct", 0) > 15 or res.get("if_anomaly_pct", 0) > 30:
-            return "ADVISORY"
 
     return "NOMINAL"
 

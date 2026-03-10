@@ -1034,7 +1034,7 @@ function drawGraph(g, now = currentTime) {
   }
 
   // Anomaly red-band highlights: draw semi-transparent red background
-  // behind regions where anomaly_level is WARNING or HIGH
+  // behind regions where anomaly is detected (WARNING or HIGH)
   if (frames.length > 0 && frames[0].anomaly_level !== undefined) {
     let bandStart = null;
     for (let i = 0; i < frames.length; i++) {
@@ -1045,10 +1045,9 @@ function drawGraph(g, now = currentTime) {
       if (isAnomaly && bandStart === null) {
         bandStart = f.t;
       } else if (!isAnomaly && bandStart !== null) {
-        // Draw band from bandStart to previous frame time
         const x1 = xOf(bandStart);
         const x2 = xOf(frames[i - 1].t);
-        ctx.fillStyle = level === "HIGH" ? "rgba(217, 48, 37, 0.15)" : "rgba(255, 152, 0, 0.12)";
+        ctx.fillStyle = "rgba(217, 48, 37, 0.15)";
         ctx.fillRect(x1, pad.t, x2 - x1, ph);
         bandStart = null;
       }
@@ -1191,13 +1190,6 @@ const anomalyScoresEl = document.getElementById("anomaly-scores");
 
 // ─── Anomaly Status ──────────────────────────────────────────────────────────
 
-const ANOMALY_COLORS = {
-  NOMINAL:  { bg: "nominal",  text: "NOMINAL" },
-  ADVISORY: { bg: "advisory", text: "ADVISORY" },
-  WARNING:  { bg: "warning",  text: "WARNING" },
-  HIGH:     { bg: "high",     text: "HIGH CONFIDENCE" },
-};
-
 function updateAnomalyStatus(frame) {
   if (!frame) {
     anomalyStatusEl.style.display = "none";
@@ -1216,9 +1208,10 @@ function updateAnomalyStatus(frame) {
     return;
   }
 
-  const style = ANOMALY_COLORS[level] || ANOMALY_COLORS.NOMINAL;
-  anomalyStatusEl.className = style.bg;
-  anomalyStatusEl.textContent = style.text;
+  // Binary: either nominal (white) or anomaly detected (red)
+  const isAnomaly = level === "HIGH" || level === "WARNING";
+  anomalyStatusEl.className = isAnomaly ? "anomaly" : "nominal";
+  anomalyStatusEl.textContent = isAnomaly ? "ANOMALY DETECTED" : "NOMINAL";
   anomalyStatusEl.style.display = "inline";
 
   anomalyScoresEl.textContent = `ADCS: ${(adcs * 100).toFixed(1)}% | EPS: ${(eps * 100).toFixed(1)}%`;
@@ -1623,21 +1616,16 @@ function animate() {
       // Update anomaly status in header
       updateAnomalyStatus(frame);
 
-      // LEDs — anomaly level overrides normal LED logic
+      // LEDs — red LED lights up during anomaly, green during nominal
       const anomalyLevel = frame.anomaly_level || "NOMINAL";
-      ledGreenMat.emissiveIntensity = anomalyLevel === "NOMINAL"
-        ? 0.4 + Math.sin(Date.now() * 0.003) * 0.15
-        : 0.05;
-      ledYellowMat.emissiveIntensity =
-        anomalyLevel === "ADVISORY" || anomalyLevel === "WARNING"
-          ? 0.6 + Math.sin(Date.now() * 0.005) * 0.3
-          : (Math.abs(frame.wheel_speed || 0) > 10 ? 0.6 : 0.03);
-      ledRedMat.emissiveIntensity =
-        anomalyLevel === "HIGH"
-          ? 0.8 + Math.sin(Date.now() * 0.008) * 0.2
-          : anomalyLevel === "WARNING"
-            ? 0.4
-            : ((frame.battery_soc || 100) < 20 || Math.abs(frame.wheel_speed || 0) > 8000 ? 0.8 : 0.03);
+      const isAnomaly = anomalyLevel === "WARNING" || anomalyLevel === "HIGH";
+      ledGreenMat.emissiveIntensity = isAnomaly
+        ? 0.05
+        : 0.4 + Math.sin(Date.now() * 0.003) * 0.15;
+      ledYellowMat.emissiveIntensity = Math.abs(frame.wheel_speed || 0) > 10 ? 0.6 : 0.03;
+      ledRedMat.emissiveIntensity = isAnomaly
+        ? 0.8 + Math.sin(Date.now() * 0.008) * 0.2
+        : ((frame.battery_soc || 100) < 20 || Math.abs(frame.wheel_speed || 0) > 8000 ? 0.8 : 0.03);
     }
   }
 

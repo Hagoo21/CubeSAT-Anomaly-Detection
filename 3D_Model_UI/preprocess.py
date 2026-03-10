@@ -34,8 +34,10 @@ ANOMALOUS_SCENARIOS = {
 }
 
 CMD_FILES = {
-    "reaction_wheel": "reaction_wheel_cmd",
-    "magnetorquers":  "magnetorquers_cmd",
+    "reaction_wheel":    "reaction_wheel_cmd",
+    "magnetorquers":     "magnetorquers_cmd",
+    "obc_anomaly":       "OBC-Anomalies_cmd",
+    "turntable_anomaly": "Turntable-Anomalies_cmd",
 }
 
 # Columns to extract from each packet
@@ -107,8 +109,8 @@ def _parse_commands(cmd_path, t0):
     i = 0
     while i < len(rows):
         line = rows[i].strip()
-        if line.startswith("ESAT_COM10 ") and "PACKET_TIME" not in line:
-            cmd_name = line.replace("ESAT_COM10 ", "")
+        if line.startswith("ESAT_COM") and " " in line and "PACKET_TIME" not in line:
+            cmd_name = line.split(" ", 1)[1]
             timestamp = None
             param_value = None
             j = i + 1
@@ -237,19 +239,13 @@ def _score_frames_with_ml(frames, tlm_path):
         f["adcs_anomaly_score"] = round(adcs_score, 4)
         f["eps_anomaly_score"] = round(eps_score, 4)
 
-        # Determine per-frame alert level using thresholds from model bundles
+        # Determine per-frame alert level using ADCS XGBoost threshold.
+        # EPS model has no discriminative power for these fault types,
+        # so alerting is driven by ADCS alone.
         adcs_threshold = bundles.get("ADCS_PACKET", {}).get("xgb", {}).get("threshold", 0.5) if "ADCS_PACKET" in bundles else 0.5
-        eps_threshold = bundles.get("EPS_PACKET", {}).get("xgb", {}).get("threshold", 0.5) if "EPS_PACKET" in bundles else 0.5
 
-        adcs_anomalous = adcs_score >= adcs_threshold
-        eps_anomalous = eps_score >= eps_threshold
-
-        if adcs_anomalous and eps_anomalous:
+        if adcs_score >= adcs_threshold:
             f["anomaly_level"] = "HIGH"
-        elif adcs_anomalous:
-            f["anomaly_level"] = "WARNING"
-        elif adcs_score > adcs_threshold * 0.5 or eps_score > eps_threshold * 0.5:
-            f["anomaly_level"] = "ADVISORY"
         else:
             f["anomaly_level"] = "NOMINAL"
 

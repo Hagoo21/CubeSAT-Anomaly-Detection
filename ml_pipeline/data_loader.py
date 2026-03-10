@@ -28,21 +28,56 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASELINE_DIR = os.path.join(BASE_DIR, "data", "telemetry", "baseline")
 ANOMALOUS_DIR = os.path.join(BASE_DIR, "data", "telemetry", "anomalous")
 
-# Telemetry files with their anomaly labels
+# Telemetry files with their anomaly labels.
+# All baseline recordings (both 1Hz and 5Hz) are included as normal (label=0)
+# so the model learns generalised "normal satellite behaviour" rather than
+# overfitting to a single 5Hz session's specific sensor values.
 TELEMETRY_FILES = [
+    # ── Baseline (normal) sessions ────────────────────────────────────────
     {
         "path": os.path.join(BASELINE_DIR, "5hz_Baseline-Data-Collection_tlm.xlsx"),
-        "label": 0,          # 0 = normal
-        "session": "baseline",
+        "label": 0,
+        "session": "baseline_5hz",
     },
     {
+        "path": os.path.join(BASELINE_DIR, "1hz_idle1_tlm.xlsx"),
+        "label": 0,
+        "session": "baseline_idle",
+    },
+    {
+        "path": os.path.join(BASELINE_DIR, "1hz_charging_tlm.xlsx"),
+        "label": 0,
+        "session": "baseline_charging",
+    },
+    {
+        "path": os.path.join(BASELINE_DIR, "1hz_manual_clockwise_tlm.xlsx"),
+        "label": 0,
+        "session": "baseline_manual_cw",
+    },
+    {
+        "path": os.path.join(BASELINE_DIR, "1hz_manual_ccw_tlm.xlsx"),
+        "label": 0,
+        "session": "baseline_manual_ccw",
+    },
+    {
+        "path": os.path.join(BASELINE_DIR, "1hz_reaction_wheel_tlm.xlsx"),
+        "label": 0,
+        "session": "baseline_reaction_wheel",
+    },
+    {
+        "path": os.path.join(BASELINE_DIR, "1hz_magnetorquers_tlm.xlsx"),
+        "label": 0,
+        "session": "baseline_magnetorquers",
+    },
+    # ── Anomalous sessions ────────────────────────────────────────────────
+    {
         "path": os.path.join(ANOMALOUS_DIR, "Actuator-Data-Collection-OBC-Anomalies_tlm.xlsx"),
-        "label": 1,          # 1 = anomaly
+        "label": 1,
         "session": "actuator_anomaly",
     },
     {
         "path": os.path.join(ANOMALOUS_DIR, "Physical-Turntable-Anomalies_tlm.xlsx"),
-        "label": 1,          # 1 = anomaly
+        "label": 1,
         "session": "turntable_anomaly",
     },
 ]
