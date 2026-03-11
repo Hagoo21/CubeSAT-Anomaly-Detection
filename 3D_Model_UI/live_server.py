@@ -26,6 +26,8 @@ from ml_pipeline.live_inference import (
     score_dataframe,
     determine_alert_level,
 )
+from ml_pipeline.data_loader import get_packet_df
+from ml_pipeline.feature_engineering import prepare_for_training
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S")
 log = logging.getLogger("live")
@@ -46,11 +48,12 @@ SIGNALS["eps_anomaly_score"] = {"label": "EPS Anomaly Score", "min": 0, "max": 1
 # ─── ML Model Loading ──────────────────────────────────────────────────────────
 
 _ml_bundles = None
+_shap_explainer = None
 
 
 def init_ml_models():
     """Load ML model bundles at startup. Non-fatal if models are missing."""
-    global _ml_bundles
+    global _ml_bundles, _shap_explainer
     try:
         _ml_bundles = load_models(exit_on_error=False)
         log.info(f"ML models loaded: {list(_ml_bundles.keys())}")
@@ -58,6 +61,16 @@ def init_ml_models():
         log.warning(f"ML models not available: {e}")
         log.warning("Anomaly scoring disabled — run train_xgboost.py and train_isolation_forest.py first.")
         _ml_bundles = None
+        return
+
+    if _ml_bundles and "ADCS_PACKET" in _ml_bundles:
+        try:
+            import shap
+            _shap_explainer = shap.TreeExplainer(_ml_bundles["ADCS_PACKET"]["xgb"]["model"])
+            log.info("SHAP explainer ready for ADCS")
+        except Exception as e:
+            log.warning(f"SHAP explainer init failed: {e}")
+            _shap_explainer = None
 
 
 # ─── COSMOS JSON-RPC helpers ────────────────────────────────────────────────────
@@ -130,10 +143,10 @@ def build_raw_row(cosmos_packet_data, packet_type_name):
 def score_live_frame(adcs_raw_data, eps_raw_data):
     """Score the latest buffered frames and return anomaly scores + alert level.
 
-    Returns dict with adcs_anomaly_score, eps_anomaly_score, anomaly_level.
+    Returns dict with adcs_anomaly_score, eps_anomaly_score, anomaly_level, shap_top.
     """
     if _ml_bundles is None:
-        return {"adcs_anomaly_score": 0.0, "eps_anomaly_score": 0.0, "anomaly_level": "NOMINAL"}
+        return {"adcs_anomaly_score": 0.0, "eps_anomaly_score": 0.0, "anomaly_level": "NOMINAL", "shap_top": []}
 
     # Build ADCS row and add to buffer
     adcs_row = build_raw_row(adcs_raw_data, "ADCS_PACKET")
@@ -155,14 +168,43 @@ def score_live_frame(adcs_raw_data, eps_raw_data):
         adcs_score = results.get("ADCS_PACKET", {}).get("xgb_mean_prob", 0.0)
         eps_score = results.get("EPS_PACKET", {}).get("xgb_mean_prob", 0.0)
 
-        return {
+        result = {
             "adcs_anomaly_score": round(adcs_score, 4),
             "eps_anomaly_score": round(eps_score, 4),
             "anomaly_level": alert_level,
+            "shap_top": [],
         }
+
+        # If anomalous and SHAP explainer available, compute SHAP for latest row
+        if alert_level == "HIGH" and _shap_explainer is not None:
+            try:
+                from ml_pipeline.shap_utils import get_top_shap
+
+                bundle_xgb = _ml_bundles["ADCS_PACKET"]["xgb"]
+                df_tmp = df_raw.copy()
+                df_tmp["label"] = 0
+                df_tmp["session"] = "live"
+                sub = get_packet_df(df_tmp, "ADCS_PACKET")
+                if len(sub) > 0:
+                    X_xgb, _, _, _, _ = prepare_for_training(
+                        sub.copy(),
+                        packet_type="ADCS_PACKET",
+                        baseline_values=bundle_xgb.get("baseline_values"),
+                        imputer=bundle_xgb["imputer"],
+                        label_encoders=bundle_xgb.get("label_encoders"),
+                        feature_cols_order=bundle_xgb["feature_cols"],
+                        is_training=False,
+                    )
+                    sv = _shap_explainer.shap_values(X_xgb[-1:])
+                    feature_names = bundle_xgb["feature_cols"]
+                    result["shap_top"] = get_top_shap(sv, feature_names, top_n=5)
+            except Exception as e:
+                log.debug(f"SHAP error: {e}")
+
+        return result
     except Exception as e:
         log.debug(f"ML scoring error: {e}")
-        return {"adcs_anomaly_score": 0.0, "eps_anomaly_score": 0.0, "anomaly_level": "NOMINAL"}
+        return {"adcs_anomaly_score": 0.0, "eps_anomaly_score": 0.0, "anomaly_level": "NOMINAL", "shap_top": []}
 
 
 # ─── Streaming complementary filter (same algorithm as preprocess.py) ───────────
@@ -279,6 +321,7 @@ async def handler(ws, target):
                 frame["adcs_anomaly_score"] = anomaly["adcs_anomaly_score"]
                 frame["eps_anomaly_score"] = anomaly["eps_anomaly_score"]
                 frame["anomaly_level"] = anomaly["anomaly_level"]
+                frame["shap_top"] = anomaly.get("shap_top", [])
 
                 await ws.send(json.dumps({"type": "frame", "data": frame}))
                 await ws.send(json.dumps({"type": "status", "cosmos": True, "msg": "Streaming"}))

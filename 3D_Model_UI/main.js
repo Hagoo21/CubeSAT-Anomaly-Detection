@@ -731,6 +731,38 @@ function termPrompt(text) {
 termLog(termPrompt(`<span class="sys">ESAT Telemetry Simulator initialized</span>`));
 termLog(termPrompt(`<span class="info">Select a scenario to begin playback</span>`));
 
+// ─── Audio Cues (Web Audio API) ──────────────────────────────────────────────
+
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+function playTone(freq, duration, startDelay = 0, type = "sine", vol = 0.15) {
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = type;
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(vol, audioCtx.currentTime + startDelay);
+  gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + startDelay + duration);
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.start(audioCtx.currentTime + startDelay);
+  osc.stop(audioCtx.currentTime + startDelay + duration);
+}
+
+function sfxLiveOn() {
+  playTone(660, 0.12, 0, "sine", 0.12);
+  playTone(880, 0.18, 0.1, "sine", 0.12);
+}
+
+function sfxLiveOff() {
+  playTone(880, 0.12, 0, "sine", 0.12);
+  playTone(520, 0.22, 0.1, "sine", 0.12);
+}
+
+function sfxCommand() {
+  playTone(1200, 0.06, 0, "square", 0.07);
+  playTone(1600, 0.04, 0.06, "square", 0.05);
+}
+
 // ─── Graphs ────────────────────────────────────────────────────────────────────
 
 const graphSlots = document.querySelectorAll(".graph-slot");
@@ -1160,6 +1192,68 @@ function drawAllGraphs() {
   for (const g of graphs) drawGraph(g, currentTime);
 }
 
+// ─── SHAP Tooltip ───────────────────────────────────────────────────────────
+
+const shapTooltip = document.createElement("div");
+shapTooltip.id = "shap-tooltip";
+document.body.appendChild(shapTooltip);
+
+let liveShapRegions = [];
+let liveShapAccumulator = null; // { start_t, features: Map<name, {sum, count}> }
+
+function findShapRegion(t) {
+  const regions = scenarioData?.shap_regions || liveShapRegions;
+  if (!regions || regions.length === 0) return null;
+  for (const r of regions) {
+    if (t >= r.start_t && t <= r.end_t) return r;
+  }
+  return null;
+}
+
+for (const g of graphs) {
+  const canvas = g.canvas;
+
+  canvas.addEventListener("mousemove", (e) => {
+    if (!scenarioData || graphDrag) return;
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const w = rect.width, h = rect.height;
+    const d = pxToData(g, mx, 0, w, h);
+    if (!d) { shapTooltip.style.display = "none"; return; }
+
+    const region = findShapRegion(d.t);
+    if (!region || !region.top_features || region.top_features.length === 0) {
+      shapTooltip.style.display = "none";
+      return;
+    }
+
+    const maxVal = region.top_features[0].value || 1;
+    let html = `<div class="shap-title">Anomaly Contributors</div>`;
+    html += `<div class="shap-time">${formatTime(region.start_t)} – ${formatTime(region.end_t)}</div>`;
+    for (const feat of region.top_features) {
+      const pct = Math.round((feat.value / maxVal) * 100);
+      html += `<div class="shap-row">
+        <span class="shap-name">${feat.name}</span>
+        <div class="shap-bar-bg"><div class="shap-bar" style="width:${pct}%"></div></div>
+        <span class="shap-val">${feat.value.toFixed(3)}</span>
+      </div>`;
+    }
+    shapTooltip.innerHTML = html;
+    shapTooltip.style.display = "block";
+
+    let left = e.clientX + 15;
+    let top = e.clientY - shapTooltip.offsetHeight - 10;
+    if (left + shapTooltip.offsetWidth > window.innerWidth) left = e.clientX - shapTooltip.offsetWidth - 15;
+    if (top < 0) top = e.clientY + 15;
+    shapTooltip.style.left = left + "px";
+    shapTooltip.style.top = top + "px";
+  });
+
+  canvas.addEventListener("mouseleave", () => {
+    shapTooltip.style.display = "none";
+  });
+}
+
 // ─── Telemetry State ───────────────────────────────────────────────────────────
 
 let scenarioData = null;
@@ -1408,6 +1502,7 @@ function checkCommandLog() {
     if (i <= lastLoggedCmdIdx) continue;
     if (cmds[i].t <= currentTime) {
       const c = cmds[i];
+      sfxCommand();
       termLog(
         `<span class="ts">[${formatTime(c.t)}]</span> ` +
         `<span class="prompt">CMD:</span> ` +
@@ -1478,6 +1573,31 @@ function connectLive() {
           }
         }
       }
+
+      // Accumulate live SHAP regions from per-frame shap_top
+      const frame = msg.data;
+      if (frame.anomaly_level === "HIGH" && frame.shap_top?.length > 0) {
+        if (!liveShapAccumulator) {
+          liveShapAccumulator = { start_t: frame.t, features: new Map() };
+        }
+        for (const feat of frame.shap_top) {
+          const existing = liveShapAccumulator.features.get(feat.name) || { sum: 0, count: 0 };
+          existing.sum += feat.value;
+          existing.count += 1;
+          liveShapAccumulator.features.set(feat.name, existing);
+        }
+      } else if (liveShapAccumulator) {
+        const topFeatures = [...liveShapAccumulator.features.entries()]
+          .map(([name, { sum, count }]) => ({ name, value: sum / count }))
+          .sort((a, b) => b.value - a.value)
+          .slice(0, 5);
+        liveShapRegions.push({
+          start_t: liveShapAccumulator.start_t,
+          end_t: frame.t,
+          top_features: topFeatures,
+        });
+        liveShapAccumulator = null;
+      }
     }
 
     if (msg.type === "status") {
@@ -1514,6 +1634,8 @@ function disconnectLive() {
   liveConnected = false;
   liveFrames = [];
   liveSignals = null;
+  liveShapRegions = [];
+  liveShapAccumulator = null;
   liveStatus.style.display = "none";
 }
 
@@ -1522,6 +1644,7 @@ liveBtn.addEventListener("click", () => {
 
   if (liveMode) {
     // Enter live mode
+    sfxLiveOn();
     liveBtn.classList.add("active");
     playing = false;
     playBtn.textContent = "\u25B6 Play";
@@ -1538,6 +1661,7 @@ liveBtn.addEventListener("click", () => {
     connectLive();
   } else {
     // Exit live mode
+    sfxLiveOff();
     liveBtn.classList.remove("active");
     disconnectLive();
     scenarioSelect.disabled = false;

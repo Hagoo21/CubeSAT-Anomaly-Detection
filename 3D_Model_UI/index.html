@@ -292,6 +292,30 @@
   }
   #loading.hidden { display: none; }
 
+  /* SHAP Tooltip */
+  #shap-tooltip {
+    display: none;
+    position: fixed;
+    z-index: 100;
+    background: rgba(30, 30, 46, 0.95);
+    color: #cdd6f4;
+    border-radius: 8px;
+    padding: 10px 14px;
+    font-size: 12px;
+    max-width: 280px;
+    min-width: 200px;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+    pointer-events: none;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+  }
+  .shap-title { font-weight: 700; margin-bottom: 2px; color: #f38ba8; font-size: 13px; }
+  .shap-time { font-size: 10px; color: #9399b2; margin-bottom: 8px; font-family: 'Consolas', monospace; }
+  .shap-row { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
+  .shap-name { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
+  .shap-bar-bg { width: 60px; height: 8px; background: #313244; border-radius: 2px; flex-shrink: 0; }
+  .shap-bar { height: 100%; border-radius: 2px; background: linear-gradient(90deg, #f38ba8, #fab387); }
+  .shap-val { font-family: 'Consolas', monospace; color: #fab387; min-width: 45px; text-align: right; font-size: 11px; }
+
   /* Prevent text selection while resizing */
   body.resizing { user-select: none; -webkit-user-select: none; cursor: col-resize; }
   body.resizing-v { cursor: row-resize; }

@@ -195,7 +195,10 @@ def _score_frames_with_ml(frames, tlm_path):
     """Score frames with ML models and bake anomaly fields into each frame.
 
     Adds adcs_anomaly_score, eps_anomaly_score, and anomaly_level to each frame.
+    Also computes SHAP-based shap_regions for anomaly traceability.
     Falls back to all-zeros if ML models aren't available.
+
+    Returns list of shap_regions (may be empty).
     """
     try:
         from ml_pipeline.live_inference import (
@@ -203,7 +206,8 @@ def _score_frames_with_ml(frames, tlm_path):
             score_rows_proba,
             determine_alert_level,
         )
-        from ml_pipeline.data_loader import PACKET_FEATURE_MAP
+        from ml_pipeline.data_loader import PACKET_FEATURE_MAP, get_packet_df
+        from ml_pipeline.feature_engineering import prepare_for_training
 
         bundles = load_models(exit_on_error=False)
     except (ImportError, FileNotFoundError) as e:
@@ -212,7 +216,7 @@ def _score_frames_with_ml(frames, tlm_path):
             f["adcs_anomaly_score"] = 0.0
             f["eps_anomaly_score"] = 0.0
             f["anomaly_level"] = "NOMINAL"
-        return
+        return []
 
     # Load raw telemetry for ML scoring (needs full columns, not just the subset)
     df_raw = pd.read_excel(tlm_path, header=2)
@@ -251,6 +255,78 @@ def _score_frames_with_ml(frames, tlm_path):
 
     scored_count = sum(1 for f in frames if f["anomaly_level"] != "NOMINAL")
     print(f"    ML scoring: {scored_count}/{n_frames} frames flagged")
+
+    # Compute SHAP values for ADCS anomaly traceability
+    shap_regions = []
+    if scored_count > 0 and "ADCS_PACKET" in bundles and n_adcs > 0:
+        try:
+            import shap
+            from ml_pipeline.shap_utils import get_top_shap
+
+            bundle_xgb = bundles["ADCS_PACKET"]["xgb"]
+
+            # Rebuild X_xgb for SHAP (same pipeline as score_rows_proba)
+            df_tmp = df_raw.copy()
+            df_tmp["label"] = 0
+            df_tmp["session"] = "live"
+            sub = get_packet_df(df_tmp, "ADCS_PACKET")
+            X_xgb, _, _, _, _ = prepare_for_training(
+                sub.copy(),
+                packet_type="ADCS_PACKET",
+                baseline_values=bundle_xgb.get("baseline_values"),
+                imputer=bundle_xgb["imputer"],
+                label_encoders=bundle_xgb.get("label_encoders"),
+                feature_cols_order=bundle_xgb["feature_cols"],
+                is_training=False,
+            )
+
+            explainer = shap.TreeExplainer(bundle_xgb["model"])
+            shap_values = explainer.shap_values(X_xgb)
+            feature_names = bundle_xgb["feature_cols"]
+
+            # Build shap_regions: contiguous runs of anomaly_level == "HIGH"
+            region_start = None
+            region_shap_indices = []
+
+            for i, f in enumerate(frames):
+                adcs_idx = int(i * n_adcs / n_frames) if n_adcs > 0 else -1
+                adcs_idx = min(adcs_idx, n_adcs - 1) if adcs_idx >= 0 else -1
+
+                if f["anomaly_level"] == "HIGH":
+                    if region_start is None:
+                        region_start = f["t"]
+                        region_shap_indices = []
+                    if adcs_idx >= 0:
+                        region_shap_indices.append(adcs_idx)
+                else:
+                    if region_start is not None:
+                        if region_shap_indices:
+                            region_shap_matrix = shap_values[region_shap_indices]
+                            top = get_top_shap(region_shap_matrix, feature_names, top_n=5)
+                        else:
+                            top = []
+                        shap_regions.append({
+                            "start_t": round(region_start, 2),
+                            "end_t": round(frames[i - 1]["t"], 2),
+                            "top_features": top,
+                        })
+                        region_start = None
+
+            # Close final open region
+            if region_start is not None and region_shap_indices:
+                region_shap_matrix = shap_values[region_shap_indices]
+                top = get_top_shap(region_shap_matrix, feature_names, top_n=5)
+                shap_regions.append({
+                    "start_t": round(region_start, 2),
+                    "end_t": round(frames[-1]["t"], 2),
+                    "top_features": top,
+                })
+
+            print(f"    SHAP: {len(shap_regions)} anomaly regions with traceability")
+        except Exception as e:
+            print(f"    SHAP computation failed ({e}), skipping traceability")
+
+    return shap_regions
 
 
 def process_scenario(tlm_path, scenario_name=None):
@@ -304,7 +380,7 @@ def process_scenario(tlm_path, scenario_name=None):
         frames[0]["integrated_yaw"] = frames[0].get("magnetic_angle", 0.0)
 
     # ML anomaly scoring
-    _score_frames_with_ml(frames, tlm_path)
+    shap_regions = _score_frames_with_ml(frames, tlm_path)
 
     # Parse commands
     commands = []
@@ -359,6 +435,7 @@ def process_scenario(tlm_path, scenario_name=None):
         "signals": signals,
         "frames": frames,
         "commands": commands,
+        "shap_regions": shap_regions,
     }
 
     DATA_DIR.mkdir(exist_ok=True)
