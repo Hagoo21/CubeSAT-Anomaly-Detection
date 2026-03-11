@@ -82,6 +82,65 @@ TELEMETRY_FILES = [
     },
 ]
 
+# ─── Per-row anomaly windows ─────────────────────────────────────────────────
+# Physical anomalies were only injected during short windows in the turntable
+# recording. Rows outside these windows are normal satellite operation.
+# Each tuple is (start_elapsed_s, end_elapsed_s).
+ANOMALY_WINDOWS = {
+    "turntable_anomaly": [
+        # Each window spans from the duty-cycle command to the end of the
+        # physical intervention + trailing buffer for physical lag.
+        # Format: (start_elapsed_s, end_elapsed_s)
+        (0,   17),    # 0:00  start 25% -> 0:10 resist 5s + buffer
+        (90,  102),   # 1:30  send 50%  -> 1:35 push 2s + buffer
+        (180, 198),   # 3:00  send 65%  -> 3:10 hold 3s + buffer
+        (300, 312),   # 5:00  reduce 50% -> 5:05 resist + buffer
+        (360, 377),   # 6:00  drop 25%  -> 6:10 push + buffer
+        (420, 437),   # 7:00  set 65%   -> 7:10 spin opposite + buffer
+    ],
+}
+ANOMALY_WINDOW_BUFFER_S = 2.0  # extra trailing buffer for physical lag
+
+
+def _apply_anomaly_windows(df: pd.DataFrame, session: str) -> pd.DataFrame:
+    """Re-label rows using time-windowed anomaly injection metadata.
+
+    For sessions listed in ANOMALY_WINDOWS, only rows whose elapsed time
+    falls within an injection window (+ trailing buffer) are labelled
+    anomalous; all other rows are set to normal (label=0).
+
+    Sessions not in ANOMALY_WINDOWS are returned unchanged.
+    """
+    if session not in ANOMALY_WINDOWS:
+        return df
+
+    # Each packet type stores its timestamp in a different suffixed column
+    # (PACKET_TIMESECONDS, .1, .4, .13, etc.).  Coalesce all of them into
+    # a single per-row timestamp so the window logic works across all packets.
+    time_cols = [c for c in df.columns
+                 if c == "PACKET_TIMESECONDS" or c.startswith("PACKET_TIMESECONDS.")]
+    if not time_cols:
+        print(f"    WARNING: no PACKET_TIMESECONDS columns found for {session}, skipping window labelling")
+        return df
+
+    # Coalesce: take the first non-NaN value across all time columns per row
+    t = df[time_cols].bfill(axis=1).iloc[:, 0].astype(float)
+    t_start = t.min()
+    elapsed = t - t_start
+
+    mask = pd.Series(False, index=df.index)
+    for win_start, win_end in ANOMALY_WINDOWS[session]:
+        mask |= (elapsed >= win_start) & (elapsed <= win_end + ANOMALY_WINDOW_BUFFER_S)
+
+    df["label"] = mask.astype(int)
+
+    n_anom = mask.sum()
+    n_total = len(df)
+    print(f"    Windowed labels: {n_anom} anomalous / {n_total} total ({100*n_anom/n_total:.1f}%)")
+
+    return df
+
+
 # Packet types that carry meaningful sensor data for anomaly detection.
 # Each entry maps a packet name to the domain-relevant feature columns
 # (columns that carry real sensor readings, not CCSDS protocol overhead).
@@ -158,6 +217,7 @@ def _load_single_file(file_info: dict) -> pd.DataFrame:
     df = pd.read_excel(path, header=2)
     df["label"] = label
     df["session"] = session
+    df = _apply_anomaly_windows(df, session)
     return df
 
 
@@ -185,6 +245,12 @@ def load_all_telemetry(verbose: bool = True) -> pd.DataFrame:
         print(f"\nCombined shape : {combined.shape}")
         print(f"Label distribution:\n{combined['label'].value_counts().to_string()}")
         print(f"Sessions       : {combined['session'].unique().tolist()}")
+        print("\nPer-session label breakdown:")
+        for sess in combined["session"].unique():
+            s = combined[combined["session"] == sess]
+            n0 = (s["label"] == 0).sum()
+            n1 = (s["label"] == 1).sum()
+            print(f"  {sess:<30} normal={n0:<6} anomaly={n1}")
 
     return combined
 
