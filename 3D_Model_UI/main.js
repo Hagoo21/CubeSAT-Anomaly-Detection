@@ -1065,12 +1065,17 @@ function drawGraph(g, now = currentTime) {
     ctx.stroke();
   }
 
+  // In recording playback, only reveal data up to the current playhead.
+  // In live mode, show everything (frames arrive in real-time).
+  const drawLimit = liveMode ? Infinity : now;
+
   // Anomaly red-band highlights: draw semi-transparent red background
   // behind regions where anomaly is detected (WARNING or HIGH)
   if (frames.length > 0 && frames[0].anomaly_level !== undefined) {
     let bandStart = null;
     for (let i = 0; i < frames.length; i++) {
       const f = frames[i];
+      if (f.t > drawLimit) break;
       const level = f.anomaly_level || "NOMINAL";
       const isAnomaly = level === "WARNING" || level === "HIGH";
 
@@ -1084,16 +1089,16 @@ function drawGraph(g, now = currentTime) {
         bandStart = null;
       }
     }
-    // Close open band at end
+    // Close open band at drawLimit
     if (bandStart !== null) {
       const x1 = xOf(bandStart);
-      const x2 = xOf(frames[frames.length - 1].t);
+      const x2 = xOf(Math.min(drawLimit, frames[frames.length - 1].t));
       ctx.fillStyle = "rgba(217, 48, 37, 0.15)";
       ctx.fillRect(x1, pad.t, x2 - x1, ph);
     }
   }
 
-  // Draw data line
+  // Draw data line (only up to drawLimit)
   const gIdx = graphs.indexOf(g);
   ctx.strokeStyle = GRAPH_COLORS[gIdx % GRAPH_COLORS.length];
   ctx.lineWidth = 1.5;
@@ -1102,6 +1107,7 @@ function drawGraph(g, now = currentTime) {
   let started = false;
   for (let i = 0; i < frames.length; i++) {
     const f = frames[i];
+    if (f.t > drawLimit) break;
     const x = xOf(f.t);
     const val = f[g.signal] ?? 0;
     const y = yOf(val);
@@ -1110,11 +1116,12 @@ function drawGraph(g, now = currentTime) {
   }
   ctx.stroke();
 
-  // Command markers
+  // Command markers (only up to drawLimit)
   if (scenarioData.commands) {
     ctx.fillStyle = "rgba(249, 226, 175, 0.7)";
     for (const cmd of scenarioData.commands) {
       if (cmd.t < tMin || cmd.t > tMax) continue;
+      if (cmd.t > drawLimit) continue;
       const cx = xOf(cmd.t);
       ctx.beginPath();
       ctx.moveTo(cx, pad.t);
@@ -1222,6 +1229,11 @@ for (const g of graphs) {
     if (!d) { shapTooltip.style.display = "none"; return; }
 
     const region = findShapRegion(d.t);
+    // In recording mode, hide tooltips for regions beyond the playhead
+    if (region && !liveMode && region.start_t > currentTime) {
+      shapTooltip.style.display = "none";
+      return;
+    }
     if (!region || !region.top_features || region.top_features.length === 0) {
       shapTooltip.style.display = "none";
       return;
@@ -1285,31 +1297,7 @@ const anomalyScoresEl = document.getElementById("anomaly-scores");
 // ─── Anomaly Status ──────────────────────────────────────────────────────────
 
 function updateAnomalyStatus(frame) {
-  if (!frame) {
-    anomalyStatusEl.style.display = "none";
-    anomalyScoresEl.style.display = "none";
-    return;
-  }
-
-  const level = frame.anomaly_level || "NOMINAL";
-  const adcs = frame.adcs_anomaly_score ?? 0;
-  const eps = frame.eps_anomaly_score ?? 0;
-  const hasScores = frame.anomaly_level !== undefined;
-
-  if (!hasScores) {
-    anomalyStatusEl.style.display = "none";
-    anomalyScoresEl.style.display = "none";
-    return;
-  }
-
-  // Binary: either nominal (white) or anomaly detected (red)
-  const isAnomaly = level === "HIGH" || level === "WARNING";
-  anomalyStatusEl.className = isAnomaly ? "anomaly" : "nominal";
-  anomalyStatusEl.textContent = isAnomaly ? "ANOMALY DETECTED" : "NOMINAL";
-  anomalyStatusEl.style.display = "inline";
-
-  anomalyScoresEl.textContent = `ADCS: ${(adcs * 100).toFixed(1)}% | EPS: ${(eps * 100).toFixed(1)}%`;
-  anomalyScoresEl.style.display = "inline";
+  // Header status/scores removed — anomaly info is shown via red bands on graphs
 }
 
 // ─── Scenario Loading ──────────────────────────────────────────────────────────
