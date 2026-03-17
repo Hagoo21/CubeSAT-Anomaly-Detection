@@ -89,6 +89,10 @@ ROLLING_FEATURE_COLS = {
 
 ROLLING_WINDOW = 5  # samples (5 Hz → 1-second window)
 
+# Cross-feature constants for stall detection
+STALL_EPSILON = 0.5  # avoid division by zero in duty/speed ratio
+CORRELATION_WINDOW = 10  # samples for rolling correlation (2s at 5Hz)
+
 # EPS features that benefit from rolling-baseline deviation features.
 # These measure how far the current value is from its own local rolling mean,
 # reducing session/day confounding effects (different battery states, etc.)
@@ -282,6 +286,106 @@ def add_rolling_features(df: pd.DataFrame, packet_type: str) -> pd.DataFrame:
             ).std().fillna(0.0)
             df[f"{col}_DELTA"] = series.diff().fillna(0.0)
 
+    # ── ADCS cross-features for stall detection ────────────────────────
+    # These capture the mismatch between control effort and physical response.
+    if packet_type == "ADCS_PACKET":
+        duty_col = "ADCS_WHEEL_DUTY_CYCLE"
+        speed_col = "ADCS_ROTATIONAL_SPEED"
+        mag_enable_col = "ADCS_MAGNETORQUER_ENABLE_DRIVER"
+
+        if duty_col in df.columns and speed_col in df.columns:
+            duty = df[duty_col].astype(float).abs()
+            speed = df[speed_col].astype(float).abs()
+
+            # Ratio: high when duty is active but speed is near zero
+            ratio = duty / (speed + STALL_EPSILON)
+            df["DUTY_SPEED_RATIO"] = np.clip(ratio, 0, 200)
+
+            # Rolling correlation between duty and speed (low = stall)
+            df["DUTY_SPEED_CORR"] = np.nan
+            if "session" in df.columns:
+                for session_name, group in df.groupby("session"):
+                    idx = group.index
+                    d = group[duty_col].astype(float)
+                    s = group[speed_col].astype(float).abs()
+                    corr = d.rolling(window=CORRELATION_WINDOW, min_periods=3).corr(s)
+                    corr = corr.replace([np.inf, -np.inf], np.nan).fillna(0.0)
+                    df.loc[idx, "DUTY_SPEED_CORR"] = corr.values
+            else:
+                d = df[duty_col].astype(float)
+                s = df[speed_col].astype(float).abs()
+                corr = d.rolling(
+                    window=CORRELATION_WINDOW, min_periods=3
+                ).corr(s)
+                df["DUTY_SPEED_CORR"] = corr.replace([np.inf, -np.inf], np.nan).fillna(0.0)
+
+            # Angle delta magnitude (low = stall, angles not changing)
+            mag_col = "ADCS_MAGNETIC_ANGLE"
+            if mag_col in df.columns:
+                df["ANGLE_CHANGE_RATE"] = np.nan
+                if "session" in df.columns:
+                    for session_name, group in df.groupby("session"):
+                        idx = group.index
+                        angle = group[mag_col].astype(float)
+                        delta = angle.diff().fillna(0.0).abs()
+                        # Handle 360->0 wraps
+                        delta = delta.where(delta < 180, 360 - delta)
+                        df.loc[idx, "ANGLE_CHANGE_RATE"] = delta.rolling(
+                            window=ROLLING_WINDOW, min_periods=1
+                        ).mean().values
+                else:
+                    angle = df[mag_col].astype(float)
+                    delta = angle.diff().fillna(0.0).abs()
+                    delta = delta.where(delta < 180, 360 - delta)
+                    df["ANGLE_CHANGE_RATE"] = delta.rolling(
+                        window=ROLLING_WINDOW, min_periods=1
+                    ).mean()
+
+            # Duty-active but no angle change: strong stall indicator
+            if "ANGLE_CHANGE_RATE" in df.columns:
+                mismatch = duty / (df["ANGLE_CHANGE_RATE"].abs() + 0.1)
+                df["DUTY_ANGLE_MISMATCH"] = np.clip(mismatch, 0, 1000)
+
+        # Magnetorquer effort without rotation
+        if mag_enable_col in df.columns and speed_col in df.columns:
+            mag_active = df[mag_enable_col].astype(float).abs()
+            speed = df[speed_col].astype(float).abs()
+            mag_ratio = mag_active / (speed + STALL_EPSILON)
+            df["MAG_SPEED_RATIO"] = np.clip(mag_ratio, 0, 200)
+
+        # Solar sensor total intensity -- drops to ~0 when sun source is lost
+        sensor_cols = [c for c in ["ADCS_SOLAR_SENSOR_X_PLUS", "ADCS_SOLAR_SENSOR_Y_PLUS",
+                                    "ADCS_SOLAR_SENSOR_X_MINUS", "ADCS_SOLAR_SENSOR_Y_MINUS"]
+                       if c in df.columns]
+        if sensor_cols:
+            sensor_sum = sum(df[c].astype(float).abs() for c in sensor_cols)
+            df["SOLAR_SENSOR_TOTAL"] = sensor_sum
+
+            # Rolling drop detector: ratio of current sensor sum to recent rolling mean
+            # Low value = sudden dropout
+            df["SOLAR_SENSOR_DROP"] = np.nan
+            if "session" in df.columns:
+                for session_name, group in df.groupby("session"):
+                    idx = group.index
+                    s = group["SOLAR_SENSOR_TOTAL"] if "SOLAR_SENSOR_TOTAL" in group.columns else sensor_sum.loc[idx]
+                    s = pd.Series(df.loc[idx, "SOLAR_SENSOR_TOTAL"].values, index=idx).astype(float)
+                    rmean = s.rolling(window=CORRELATION_WINDOW, min_periods=1).mean()
+                    drop = s / (rmean + 1.0)
+                    df.loc[idx, "SOLAR_SENSOR_DROP"] = drop.replace(
+                        [np.inf, -np.inf], np.nan).fillna(1.0).values
+            else:
+                s = df["SOLAR_SENSOR_TOTAL"].astype(float)
+                rmean = s.rolling(window=CORRELATION_WINDOW, min_periods=1).mean()
+                drop = s / (rmean + 1.0)
+                df["SOLAR_SENSOR_DROP"] = drop.replace(
+                    [np.inf, -np.inf], np.nan).fillna(1.0)
+
+            # Duty active while sensors are dead = anomaly signal
+            if duty_col in df.columns:
+                duty = df[duty_col].astype(float).abs()
+                sensor_low = (df["SOLAR_SENSOR_TOTAL"] < 20).astype(float)
+                df["DUTY_NO_SUN"] = duty * sensor_low
+
     # ── EPS drift features: deviation from local rolling baseline ────────
     # These reduce session/day confounding by measuring *local* change
     # rather than absolute value.
@@ -335,9 +439,11 @@ def signed_log1p(df: pd.DataFrame, feature_cols: List[str]) -> pd.DataFrame:
     already 0/1 and should not be distorted by the log transform.
     """
     df = df.copy()
+    # Columns to skip: binary indicators and engineered ratio/correlation features
+    _SKIP_SUFFIXES = ("_CORRUPT", "_RATIO", "_CORR", "_MISMATCH", "_RATE", "_DROP", "_TOTAL", "_NO_SUN")
     for col in feature_cols:
-        if col.endswith("_CORRUPT"):
-            continue  # preserve binary indicators as-is
+        if any(col.endswith(s) for s in _SKIP_SUFFIXES):
+            continue  # preserve engineered features as-is
         if col in df.columns and pd.api.types.is_numeric_dtype(df[col]):
             vals = df[col].astype(float)
             df[col] = np.sign(vals) * np.log1p(np.abs(vals))

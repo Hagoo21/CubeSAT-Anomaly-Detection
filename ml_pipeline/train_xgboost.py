@@ -39,6 +39,7 @@ from sklearn.metrics import (
     roc_auc_score,
     roc_curve,
     f1_score,
+    fbeta_score,
     precision_score,
     recall_score,
     accuracy_score,
@@ -103,14 +104,16 @@ def plot_roc_curve(y_true, y_prob, packet_type, split_name="test"):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 def find_best_threshold(y_true, y_prob):
-    """Find the decision threshold that maximises F1 on the given set."""
-    thresholds = np.linspace(0.1, 0.9, 81)
-    best_f1, best_t = 0.0, 0.5
+    """Find the decision threshold that maximises F2 on the given set.
+    F2 weights recall 2x more than precision — we prefer catching anomalies
+    even at the cost of some false positives."""
+    thresholds = np.linspace(0.05, 0.9, 171)
+    best_score, best_t = 0.0, 0.5
     for t in thresholds:
-        f = f1_score(y_true, (y_prob >= t).astype(int), zero_division=0)
-        if f > best_f1:
-            best_f1, best_t = f, t
-    return best_t, best_f1
+        f = fbeta_score(y_true, (y_prob >= t).astype(int), beta=2, zero_division=0)
+        if f > best_score:
+            best_score, best_t = f, t
+    return best_t, best_score
 
 
 def evaluate_split(y_true, y_prob, threshold, split_name, packet_type):
@@ -123,7 +126,7 @@ def evaluate_split(y_true, y_prob, threshold, split_name, packet_type):
     acc  = accuracy_score(y_true, y_pred)
     cm   = confusion_matrix(y_true, y_pred, labels=[0, 1])
 
-    print(f"\n  ── {split_name.upper()} ({len(y_true)} rows, threshold={threshold:.3f}) ──")
+    print(f"\n  -- {split_name.upper()} ({len(y_true)} rows, threshold={threshold:.3f}) --")
     print(f"  AUC={auc:.4f}  F1={f1:.4f}  Prec={prec:.4f}  Rec={rec:.4f}  Acc={acc:.4f}")
     if cm.shape == (2, 2):
         tn, fp, fn, tp = cm.ravel()
@@ -143,8 +146,8 @@ def train_packet_model(df_all, packet_type):
     print(f"  Training XGBoost — {packet_type}")
     print(f"{'='*60}")
 
-    # 1. Filter to packet
-    df_pkt = get_packet_df(df_all, packet_type)
+    # 1. Filter to packet (include synthetic stall data for ADCS)
+    df_pkt = get_packet_df(df_all, packet_type, include_synthetic=True)
     print(f"  Shape: {df_pkt.shape}  Labels: {df_pkt['label'].value_counts().to_dict()}")
 
     # 2. Three-way chronological split
@@ -167,9 +170,11 @@ def train_packet_model(df_all, packet_type):
 
     print(f"  Train: {X_train.shape}  Val: {X_val.shape}  Test: {X_test.shape}")
 
-    # 4. Class weight
+    # 4. Class weight — boost for ADCS to prioritize catching stalls
     n_neg, n_pos = (y_train == 0).sum(), (y_train == 1).sum()
     spw = n_neg / n_pos if n_pos > 0 else 1.0
+    if packet_type == "ADCS_PACKET":
+        spw *= 1.5  # extra penalty for missing anomalies
 
     # 5. Train with EARLY STOPPING on validation (not test!)
     model = XGBClassifier(
@@ -230,8 +235,8 @@ def train_packet_model(df_all, packet_type):
     with open(meta_path, "w") as f:
         json.dump(meta, f, indent=2)
 
-    print(f"\n  Saved model → {model_path}")
-    print(f"  Saved meta  → {meta_path}")
+    print(f"\n  Saved model -> {model_path}")
+    print(f"  Saved meta  -> {meta_path}")
     return meta
 
 
@@ -264,7 +269,7 @@ def main():
     summary_path = os.path.join(OUTPUTS_DIR, "xgb_training_summary.json")
     with open(summary_path, "w") as f:
         json.dump(all_metrics, f, indent=2)
-    print(f"\n  Full summary saved → {summary_path}")
+    print(f"\n  Full summary saved -> {summary_path}")
 
 
 if __name__ == "__main__":

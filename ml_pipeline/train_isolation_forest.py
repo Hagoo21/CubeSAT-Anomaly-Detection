@@ -41,6 +41,7 @@ from sklearn.metrics import (
     roc_auc_score,
     roc_curve,
     f1_score,
+    fbeta_score,
     precision_score,
     recall_score,
     accuracy_score,
@@ -113,17 +114,18 @@ def plot_roc_curve(y_true, scores, packet_type, split_name="test"):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 def find_best_threshold(y_true, scores):
-    """Find the IF score threshold that maximises F1 on the given split.
+    """Find the IF score threshold that maximises F2 on the given split.
+    F2 weights recall 2x more than precision — prefer catching anomalies.
     scores: lower = more anomalous (standard score_samples convention)."""
     thresholds = np.linspace(scores.min(), scores.max(), 500)
-    best_f1, best_t = 0.0, thresholds[0]
+    best_score, best_t = 0.0, thresholds[0]
     for t in thresholds:
         preds = (scores < t).astype(int)
         if preds.sum() > 0:
-            f = f1_score(y_true, preds, zero_division=0)
-            if f > best_f1:
-                best_f1, best_t = f, t
-    return best_t, best_f1
+            f = fbeta_score(y_true, preds, beta=2, zero_division=0)
+            if f > best_score:
+                best_score, best_t = f, t
+    return best_t, best_score
 
 
 def evaluate_split(y_true, scores, threshold, split_name, packet_type):
@@ -136,7 +138,7 @@ def evaluate_split(y_true, scores, threshold, split_name, packet_type):
     acc  = accuracy_score(y_true, y_pred)
     cm   = confusion_matrix(y_true, y_pred, labels=[0, 1])
 
-    print(f"\n  ── {split_name.upper()} ({len(y_true)} rows, threshold={threshold:.4f}) ──")
+    print(f"\n  -- {split_name.upper()} ({len(y_true)} rows, threshold={threshold:.4f}) --")
     print(f"  AUC={auc:.4f}  F1={f1:.4f}  Prec={prec:.4f}  Rec={rec:.4f}  Acc={acc:.4f}")
     if cm.shape == (2, 2):
         tn, fp, fn, tp = cm.ravel()
@@ -156,7 +158,7 @@ def train_packet_model(df_all, packet_type):
     print(f"  Training Isolation Forest — {packet_type}")
     print(f"{'='*60}")
 
-    df_pkt = get_packet_df(df_all, packet_type)
+    df_pkt = get_packet_df(df_all, packet_type, include_synthetic=True)
 
     # ── Three-way chronological split ────────────────────────────────────────
     df_train_raw, df_val_raw, df_test_raw = time_based_split(df_pkt)
@@ -240,8 +242,8 @@ def train_packet_model(df_all, packet_type):
     with open(meta_path, "w") as f:
         json.dump(meta, f, indent=2)
 
-    print(f"\n  Saved model → {model_path}")
-    print(f"  Saved meta  → {meta_path}")
+    print(f"\n  Saved model -> {model_path}")
+    print(f"  Saved meta  -> {meta_path}")
     return meta
 
 
@@ -274,7 +276,7 @@ def main():
     summary_path = os.path.join(OUTPUTS_DIR, "if_training_summary.json")
     with open(summary_path, "w") as f:
         json.dump(all_metrics, f, indent=2)
-    print(f"\n  Full summary saved → {summary_path}")
+    print(f"\n  Full summary saved -> {summary_path}")
 
 
 if __name__ == "__main__":

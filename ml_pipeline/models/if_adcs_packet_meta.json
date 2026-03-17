@@ -1,6 +1,6 @@
 {
   "packet_type": "ADCS_PACKET",
-  "n_features": 55,
+  "n_features": 63,
   "feature_cols": [
     "ADCS_RUN_MODE",
     "ADCS_TARGET_ATTITUDE",
@@ -56,28 +56,36 @@
     "ADCS_MAGNETIC_ANGLE_DELTA",
     "ADCS_SOLAR_ANGLE_ROLL_MEAN",
     "ADCS_SOLAR_ANGLE_ROLL_STD",
-    "ADCS_SOLAR_ANGLE_DELTA"
+    "ADCS_SOLAR_ANGLE_DELTA",
+    "DUTY_SPEED_RATIO",
+    "DUTY_SPEED_CORR",
+    "ANGLE_CHANGE_RATE",
+    "DUTY_ANGLE_MISMATCH",
+    "MAG_SPEED_RATIO",
+    "SOLAR_SENSOR_TOTAL",
+    "SOLAR_SENSOR_DROP",
+    "DUTY_NO_SUN"
   ],
-  "threshold": -0.42147,
-  "train_rows_normal": 3322,
-  "val_rows": 1004,
-  "test_rows": 1685,
+  "threshold": -0.461124,
+  "train_rows_normal": 12590,
+  "val_rows": 4203,
+  "test_rows": 7033,
   "val_metrics": {
-    "auc": 0.4963,
-    "f1": 0.3603,
-    "precision": 0.2197,
-    "recall": 1.0,
-    "accuracy": 0.3386,
-    "threshold": -0.42147,
-    "n_rows": 1004
+    "auc": 0.7077,
+    "f1": 0.7132,
+    "precision": 0.5553,
+    "recall": 0.9966,
+    "accuracy": 0.6629,
+    "threshold": -0.461124,
+    "n_rows": 4203
   },
   "test_metrics": {
-    "auc": 0.5554,
-    "f1": 0.317,
-    "precision": 0.1885,
-    "recall": 0.9964,
-    "accuracy": 0.289,
-    "threshold": -0.42147,
-    "n_rows": 1685
+    "auc": 0.7217,
+    "f1": 0.6382,
+    "precision": 0.4705,
+    "recall": 0.9914,
+    "accuracy": 0.627,
+    "threshold": -0.461124,
+    "n_rows": 7033
   }
 }

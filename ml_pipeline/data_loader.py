@@ -86,11 +86,7 @@ TELEMETRY_FILES = [
         "session": "baseline_sunfollowing_inc90",
     },
     # ── Anomalous sessions ────────────────────────────────────────────────
-    {
-        "path": os.path.join(ANOMALOUS_DIR, "Actuator-Data-Collection-OBC-Anomalies_tlm.xlsx"),
-        "label": 1,
-        "session": "actuator_anomaly",
-    },
+    # NOTE: OBC anomaly data removed — not needed for demo (stall detection only)
     {
         "path": os.path.join(ANOMALOUS_DIR, "Physical-Turntable-Anomalies_tlm.xlsx"),
         "label": 1,
@@ -107,7 +103,7 @@ ANOMALY_WINDOWS = {
         # Each window spans from the duty-cycle command to the end of the
         # physical intervention + trailing buffer for physical lag.
         # Format: (start_elapsed_s, end_elapsed_s)
-        (0,   17),    # 0:00  start 25% -> 0:10 resist 5s + buffer
+        # NOTE: removed (0, 17) — that was idle at duty=0, not a real anomaly
         (90,  102),   # 1:30  send 50%  -> 1:35 push 2s + buffer
         (180, 198),   # 3:00  send 65%  -> 3:10 hold 3s + buffer
         (300, 312),   # 5:00  reduce 50% -> 5:05 resist + buffer
@@ -316,6 +312,7 @@ def get_packet_df(
     combined_df: pd.DataFrame,
     packet_type: str,
     nan_threshold: float = 0.5,
+    include_synthetic: bool = False,
 ) -> pd.DataFrame:
     """
     Filter the combined DataFrame to a single packet type and select
@@ -391,6 +388,29 @@ def get_packet_df(
     # Sort by time
     if "PACKET_TIMESECONDS" in sub.columns:
         sub = sub.sort_values("PACKET_TIMESECONDS").reset_index(drop=True)
+
+    # Append synthetic data if requested (only for ADCS training)
+    if include_synthetic and packet_type == "ADCS_PACKET":
+        try:
+            from ml_pipeline.generate_synthetic import generate_all_synthetic
+            synth_dfs = generate_all_synthetic()
+            if synth_dfs:
+                # Only keep columns that exist in the real data
+                real_cols = set(sub.columns)
+                filtered_synth = []
+                for sdf in synth_dfs:
+                    common = [c for c in sdf.columns if c in real_cols]
+                    s = sdf[common].copy()
+                    # Fill missing columns with 0
+                    for c in real_cols:
+                        if c not in s.columns:
+                            s[c] = 0.0
+                    filtered_synth.append(s[sub.columns])
+                synth_combined = pd.concat(filtered_synth, ignore_index=True)
+                print(f"\n  Appending {len(synth_combined)} synthetic rows to {packet_type}")
+                sub = pd.concat([sub, synth_combined], ignore_index=True)
+        except Exception as e:
+            print(f"  WARNING: Failed to load synthetic data: {e}")
 
     return sub
 
