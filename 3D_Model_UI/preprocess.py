@@ -4,7 +4,7 @@ Also scores each frame with the ML anomaly detection models (if available)
 so that recording playback shows anomaly highlights identically to live mode.
 """
 
-import json, sys
+import json, re, sys
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -13,32 +13,45 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from parse_telemetry import load_telemetry
 
+MAIN_JS = Path(__file__).resolve().parent / "main.js"
 DATA_DIR = Path(__file__).resolve().parent / "data"
 BASELINE_TEL_DIR = Path(__file__).resolve().parent.parent / "data" / "telemetry" / "baseline"
 ANOMALOUS_TEL_DIR = Path(__file__).resolve().parent.parent / "data" / "telemetry" / "anomalous"
 CMD_DIR = Path(__file__).resolve().parent.parent / "data" / "commands"
 
-SCENARIOS = {
-    "idle1":             "idle",
-    "manual_clockwise":  "manual_clockwise",
-    "manual_ccw":        "manual_ccw",
-    "reaction_wheel":    "reaction_wheel",
-    "magnetorquers":     "magnetorquers",
-    "charging":          "charging",
+# Legacy name overrides (filename stem -> scenario name) for backwards compat
+_NAME_OVERRIDES = {
+    "idle1": "idle",
 }
 
-# Anomalous scenarios mapped by filename fragment -> output name
-ANOMALOUS_SCENARIOS = {
-    "Actuator-Data-Collection-OBC-Anomalies": "obc_anomaly",
-    "Physical-Turntable-Anomalies": "turntable_anomaly",
-}
 
-CMD_FILES = {
-    "reaction_wheel":    "reaction_wheel_cmd",
-    "magnetorquers":     "magnetorquers_cmd",
-    "obc_anomaly":       "OBC-Anomalies_cmd",
-    "turntable_anomaly": "Turntable-Anomalies_cmd",
-}
+def _auto_scenario_name(filename):
+    """Derive a clean scenario name from an xlsx filename."""
+    # Strip _tlm.xlsx suffix
+    name = filename.replace("_tlm.xlsx", "")
+    # Check legacy overrides first
+    if name in _NAME_OVERRIDES:
+        return _NAME_OVERRIDES[name]
+    # Strip frequency prefixes like 1hz_, 5hz_
+    name = re.sub(r"^\d+[hH]z_", "", name)
+    if name in _NAME_OVERRIDES:
+        return _NAME_OVERRIDES[name]
+    # Replace hyphens with underscores, lowercase
+    name = name.replace("-", "_").lower()
+    # Strip common filler prefixes
+    name = re.sub(r"^base_data_coll(ection)?_", "", name)
+    name = re.sub(r"^actuator_data_collection_", "", name)
+    name = re.sub(r"^physical_", "", name)
+    return name
+
+
+def _find_cmd_file(tlm_path):
+    """Find matching command xlsx by replacing _tlm with _cmd in the filename."""
+    cmd_name = tlm_path.name.replace("_tlm.xlsx", "_cmd.xlsx")
+    cmd_path = CMD_DIR / cmd_name
+    if cmd_path.exists():
+        return cmd_path
+    return None
 
 # Columns to extract from each packet
 ADCS_COLS = [
@@ -87,18 +100,6 @@ KEY_MAP = {
 }
 
 
-def _match_scenario(filename):
-    for key, name in SCENARIOS.items():
-        if key in filename:
-            return name
-    return None
-
-
-def _match_anomalous_scenario(filename):
-    for key, name in ANOMALOUS_SCENARIOS.items():
-        if key in filename:
-            return name
-    return None
 
 
 def _parse_commands(cmd_path, t0):
@@ -329,12 +330,9 @@ def _score_frames_with_ml(frames, tlm_path):
     return shap_regions
 
 
-def process_scenario(tlm_path, scenario_name=None):
-    if scenario_name is None:
-        scenario = _match_scenario(tlm_path.name)
-    else:
-        scenario = scenario_name
-    if scenario is None:
+def process_scenario(tlm_path, scenario_name=None, category="baseline"):
+    scenario = scenario_name or _auto_scenario_name(tlm_path.name)
+    if not scenario:
         print(f"  Skipping {tlm_path.name}")
         return
 
@@ -382,15 +380,12 @@ def process_scenario(tlm_path, scenario_name=None):
     # ML anomaly scoring
     shap_regions = _score_frames_with_ml(frames, tlm_path)
 
-    # Parse commands
+    # Parse commands (auto-detect matching _cmd.xlsx)
     commands = []
-    cmd_key = CMD_FILES.get(scenario)
-    if cmd_key:
-        for cf in CMD_DIR.glob("*.xlsx"):
-            if cmd_key in cf.name:
-                commands = _parse_commands(cf, t0)
-                print(f"    Found {len(commands)} commands from {cf.name}")
-                break
+    cmd_path = _find_cmd_file(tlm_path)
+    if cmd_path:
+        commands = _parse_commands(cmd_path, t0)
+        print(f"    Found {len(commands)} commands from {cmd_path.name}")
 
     # Signal metadata for the UI (name, unit, min, max)
     signals = {}
@@ -431,6 +426,7 @@ def process_scenario(tlm_path, scenario_name=None):
 
     output = {
         "scenario": scenario,
+        "category": category,
         "frequency_hz": freq_hz,
         "signals": signals,
         "frames": frames,
@@ -445,19 +441,99 @@ def process_scenario(tlm_path, scenario_name=None):
     print(f"    -> {out_path.name} ({len(frames)} frames, {len(commands)} cmds, {len(signals)} signals)")
 
 
+def _update_main_js():
+    """Scan data/ for generated JSONs and update the scenario lists in main.js."""
+    baseline_names = []
+    anomalous_names = []
+
+    for json_file in sorted(DATA_DIR.glob("*.json")):
+        with open(json_file) as f:
+            data = json.load(f)
+        name = data["scenario"]
+        if data.get("category") == "anomalous":
+            anomalous_names.append(name)
+        else:
+            baseline_names.append(name)
+
+    # Build JS array strings
+    baseline_js = "const BASELINE_SCENARIOS = [\n" + \
+        "".join(f'  "{n}",\n' for n in baseline_names) + "];"
+    anomalous_js = "const ANOMALOUS_SCENARIOS = [\n" + \
+        "".join(f'  {{ value: "{n}", label: "{n.replace("_", " ").title()}" }},\n'
+                for n in anomalous_names) + "];"
+
+    js_text = MAIN_JS.read_text(encoding="utf-8")
+
+    # Replace BASELINE_SCENARIOS array
+    js_text = re.sub(
+        r"const BASELINE_SCENARIOS = \[.*?\];",
+        baseline_js,
+        js_text,
+        flags=re.DOTALL,
+    )
+    # Replace ANOMALOUS_SCENARIOS array
+    js_text = re.sub(
+        r"const ANOMALOUS_SCENARIOS = \[.*?\];",
+        anomalous_js,
+        js_text,
+        flags=re.DOTALL,
+    )
+
+    MAIN_JS.write_text(js_text, encoding="utf-8")
+    print(f"\nUpdated main.js: {len(baseline_names)} baseline, {len(anomalous_names)} anomalous scenarios")
+    print(f"  Baseline:  {baseline_names}")
+    print(f"  Anomalous: {anomalous_names}")
+
+
 if __name__ == "__main__":
+    import argparse as _ap
+    _parser = _ap.ArgumentParser(description="Preprocess telemetry XLSX -> JSON")
+    _parser.add_argument("files", nargs="*", help="Specific xlsx files to process (default: all)")
+    _args = _parser.parse_args()
+
     print("Preprocessing telemetry -> JSON")
 
-    # Process baseline scenarios (1 Hz recordings)
-    for tlm in sorted(BASELINE_TEL_DIR.glob("*.xlsx")):
-        process_scenario(tlm)
+    generated_scenarios = set()
 
-    # Process anomalous scenarios
-    for tlm in sorted(ANOMALOUS_TEL_DIR.glob("*.xlsx")):
-        scenario_name = _match_anomalous_scenario(tlm.name)
-        if scenario_name:
-            process_scenario(tlm, scenario_name=scenario_name)
-        else:
-            print(f"  Skipping anomalous file {tlm.name} (no matching scenario)")
+    if _args.files:
+        for f in _args.files:
+            tlm = Path(f)
+            if not tlm.exists():
+                print(f"  File not found: {f}")
+                continue
+            name = _auto_scenario_name(tlm.name)
+            generated_scenarios.add(name)
+            process_scenario(tlm)
+    else:
+        # Process all baseline telemetry
+        for tlm in sorted(BASELINE_TEL_DIR.glob("*.xlsx")):
+            name = _auto_scenario_name(tlm.name)
+            generated_scenarios.add(name)
+            process_scenario(tlm)
+
+        # Process all anomalous telemetry
+        for tlm in sorted(ANOMALOUS_TEL_DIR.glob("*.xlsx")):
+            name = _auto_scenario_name(tlm.name)
+            generated_scenarios.add(name)
+            process_scenario(tlm, category="anomalous")
+
+        # Remove stale JSON files that no longer have a source xlsx
+        for old_json in DATA_DIR.glob("*.json"):
+            if old_json.stem not in generated_scenarios:
+                # Check if it's a manually created file (e.g. live recording) — keep it
+                try:
+                    with open(old_json) as _f:
+                        cat = json.load(_f).get("category", "")
+                    if cat not in ("baseline", "anomalous"):
+                        print(f"  Keeping non-generated {old_json.name} (category: {cat!r})")
+                        continue
+                except (json.JSONDecodeError, KeyError):
+                    print(f"  Keeping unrecognized {old_json.name}")
+                    continue
+                print(f"  Removing stale {old_json.name}")
+                old_json.unlink()
+
+    # Auto-update main.js scenario lists from generated JSONs
+    _update_main_js()
 
     print("\nDone!")

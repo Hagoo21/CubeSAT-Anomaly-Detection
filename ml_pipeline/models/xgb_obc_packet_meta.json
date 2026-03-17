@@ -11,27 +11,27 @@
     "OBC_PROCESSOR_LOAD_DELTA"
   ],
   "threshold": 0.1,
-  "best_iteration": 129,
-  "scale_pos_weight": 3.1378,
-  "train_rows": 2793,
-  "val_rows": 699,
-  "test_rows": 1169,
+  "best_iteration": 118,
+  "scale_pos_weight": 4.6681,
+  "train_rows": 3826,
+  "val_rows": 959,
+  "test_rows": 1601,
   "val_metrics": {
-    "auc": 0.7477,
-    "f1": 0.5644,
-    "precision": 0.3932,
+    "auc": 0.7249,
+    "f1": 0.443,
+    "precision": 0.2845,
     "recall": 1.0,
-    "accuracy": 0.618,
+    "accuracy": 0.5464,
     "threshold": 0.1,
-    "n_rows": 699
+    "n_rows": 959
   },
   "test_metrics": {
-    "auc": 0.7535,
-    "f1": 0.5236,
-    "precision": 0.3546,
+    "auc": 0.7197,
+    "f1": 0.4025,
+    "precision": 0.2519,
     "recall": 1.0,
-    "accuracy": 0.5937,
+    "accuracy": 0.5159,
     "threshold": 0.1,
-    "n_rows": 1169
+    "n_rows": 1601
   }
 }

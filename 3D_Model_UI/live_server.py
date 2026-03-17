@@ -14,16 +14,17 @@ import requests
 import websockets
 
 # Reuse KEY_MAP from preprocess so field names stay consistent
-from preprocess import KEY_MAP, ADCS_COLS, EPS_COLS
+from preprocess import KEY_MAP
+from preprocess import _update_main_js
 
 # Add project root so ml_pipeline imports work
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-import numpy as np
 import pandas as pd
 from ml_pipeline.live_inference import (
     load_models,
     score_dataframe,
+    score_rows_proba,
     determine_alert_level,
 )
 from ml_pipeline.data_loader import get_packet_df
@@ -78,10 +79,6 @@ def init_ml_models():
 _rpc_id = 0
 _config = {"password": None}
 
-# Reverse KEY_MAP: short_key -> COSMOS column name
-_REV_KEY_MAP = {v: k for k, v in KEY_MAP.items()}
-
-
 def cosmos_rpc(method, params):
     """Send a JSON-RPC 2.0 request to COSMOS CmdTlmServer."""
     global _rpc_id
@@ -101,22 +98,6 @@ def cosmos_rpc(method, params):
     return result["result"]
 
 
-def poll_cosmos(target):
-    """Fetch one ADCS + EPS frame from COSMOS, return dict with short keys."""
-    adcs_raw = cosmos_rpc("get_tlm_packet", [target, "ADCS_PACKET"])
-    eps_raw = cosmos_rpc("get_tlm_packet", [target, "EPS_PACKET"])
-
-    # get_tlm_packet returns a list of [item_name, value, limits_state] triples
-    frame = {}
-    for item_name, value, *_ in adcs_raw:
-        if item_name in KEY_MAP:
-            frame[KEY_MAP[item_name]] = _num(value)
-    for item_name, value, *_ in eps_raw:
-        if item_name in KEY_MAP:
-            frame[KEY_MAP[item_name]] = _num(value)
-    return frame
-
-
 def _num(val):
     try:
         return round(float(val), 3)
@@ -127,7 +108,7 @@ def _num(val):
 # ─── ML Scoring Buffer ─────────────────────────────────────────────────────────
 
 # Keep a rolling buffer of raw COSMOS frames (with full column names) for scoring
-SCORE_BUFFER_SIZE = 10
+SCORE_BUFFER_SIZE = 20
 _raw_adcs_buffer = deque(maxlen=SCORE_BUFFER_SIZE)
 _raw_eps_buffer = deque(maxlen=SCORE_BUFFER_SIZE)
 
@@ -160,13 +141,26 @@ def score_live_frame(adcs_raw_data, eps_raw_data):
     all_rows = list(_raw_adcs_buffer) + list(_raw_eps_buffer)
     df_raw = pd.DataFrame(all_rows)
 
-    # Score using the existing score_dataframe function
+    # Score using per-row probabilities — use last row (most complete rolling features)
     try:
-        results = score_dataframe(df_raw, _ml_bundles, filename="live")
-        alert_level = determine_alert_level(results)
+        adcs_probs = score_rows_proba(df_raw, _ml_bundles, "ADCS_PACKET")
+        eps_probs = score_rows_proba(df_raw, _ml_bundles, "EPS_PACKET")
 
-        adcs_score = results.get("ADCS_PACKET", {}).get("xgb_mean_prob", 0.0)
-        eps_score = results.get("EPS_PACKET", {}).get("xgb_mean_prob", 0.0)
+        adcs_score = float(adcs_probs[-1]) if len(adcs_probs) > 0 else 0.0
+        eps_score = float(eps_probs[-1]) if len(eps_probs) > 0 else 0.0
+
+        adcs_thresh = _ml_bundles.get("ADCS_PACKET", {}).get("xgb", {}).get("threshold", 0.5)
+        WARNING_THRESH = 0.55
+        if adcs_score >= adcs_thresh:
+            alert_level = "HIGH"
+        elif adcs_score >= WARNING_THRESH:
+            alert_level = "WARNING"
+        else:
+            alert_level = "NOMINAL"
+
+        # Debug: log ADCS score so we can see what the model is producing
+        if adcs_score > 0.1:
+            log.info(f"ADCS score={adcs_score:.4f} (thresh={adcs_thresh:.3f}) buf={len(_raw_adcs_buffer)} rows={len(adcs_probs)} alert={alert_level}")
 
         result = {
             "adcs_anomaly_score": round(adcs_score, 4),
@@ -275,15 +269,181 @@ class YawFilter:
         return round(self.yaw, 2)
 
 
+# ─── Recording xlsx export ─────────────────────────────────────────────────────
+
+# Global recording buffer (one recording at a time)
+_rec_buffer = {
+    "active": False,
+    "raw_packets": [],   # [(packet_type, raw_cosmos_data), ...]
+    "commands": [],      # [{"name": str, "value": str}, ...]
+    "target": "",
+}
+
+
+def _extract_anomaly_windows(frames):
+    """Extract (start_elapsed_s, end_elapsed_s) windows from manual_anomaly flags on frames."""
+    windows = []
+    in_window = False
+    win_start = 0.0
+    win_end = 0.0
+    for fr in frames:
+        if fr.get("manual_anomaly"):
+            if not in_window:
+                win_start = fr["t"]
+                in_window = True
+            win_end = fr["t"]
+        else:
+            if in_window:
+                windows.append((round(win_start, 2), round(win_end, 2)))
+                in_window = False
+    if in_window:
+        windows.append((round(win_start, 2), round(win_end, 2)))
+    return windows
+
+
+def export_recording_xlsx(recording_data):
+    """Export buffered raw COSMOS packets as xlsx for ML training."""
+    if not _rec_buffer["raw_packets"]:
+        log.info("No raw packets buffered — skipping xlsx export")
+        return
+
+    import openpyxl
+
+    name = recording_data.get("scenario", "recording")
+    category = recording_data.get("category", "baseline")
+    target = _rec_buffer["target"]
+
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if category == "anomalous":
+        tlm_dir = os.path.join(base_dir, "data", "telemetry", "anomalous")
+    else:
+        tlm_dir = os.path.join(base_dir, "data", "telemetry", "baseline")
+    os.makedirs(tlm_dir, exist_ok=True)
+
+    # Collect all column names and build rows
+    all_columns = set()
+    rows = []
+    for pkt_type, raw_data in _rec_buffer["raw_packets"]:
+        row = {"TARGET": target, "PACKET": pkt_type}
+        for item_name, value, *_ in raw_data:
+            row[item_name] = value
+            all_columns.add(item_name)
+        rows.append(row)
+
+    col_order = ["TARGET", "PACKET"] + sorted(all_columns - {"TARGET", "PACKET"})
+
+    # Write xlsx matching COSMOS export format (header at row index 2)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.cell(row=1, column=1, value=f"live_recording_{name}")
+    # Row 2: empty
+    for ci, col in enumerate(col_order, 1):
+        ws.cell(row=3, column=ci, value=col)
+    for ri, row in enumerate(rows, 4):
+        for ci, col in enumerate(col_order, 1):
+            val = row.get(col)
+            if val is not None:
+                ws.cell(row=ri, column=ci, value=val)
+
+    tlm_path = os.path.join(tlm_dir, f"{name}_tlm.xlsx")
+    wb.save(tlm_path)
+    log.info(f"Telemetry xlsx: {tlm_path} ({len(rows)} packets)")
+
+    # Extract anomaly windows from manual_anomaly flags and write metadata sidecar
+    anomaly_windows = _extract_anomaly_windows(recording_data.get("frames", []))
+    meta = {
+        "session": name,
+        "label": 1 if category == "anomalous" else 0,
+        "anomaly_windows": anomaly_windows,
+    }
+    meta_path = os.path.join(tlm_dir, f"{name}_meta.json")
+    with open(meta_path, "w") as f:
+        json.dump(meta, f, indent=2)
+    if anomaly_windows:
+        log.info(f"Anomaly windows: {anomaly_windows}")
+    log.info(f"Metadata: {meta_path}")
+
+    # Export commands
+    if _rec_buffer["commands"]:
+        cmd_dir = os.path.join(base_dir, "data", "commands")
+        os.makedirs(cmd_dir, exist_ok=True)
+
+        wb_cmd = openpyxl.Workbook()
+        ws_cmd = wb_cmd.active
+        ws_cmd.cell(row=1, column=1, value=f"live_recording_{name}_commands")
+        cmd_cols = ["TARGET", "COMMAND", "VALUE"]
+        for ci, col in enumerate(cmd_cols, 1):
+            ws_cmd.cell(row=3, column=ci, value=col)
+        for ri, cmd in enumerate(_rec_buffer["commands"], 4):
+            ws_cmd.cell(row=ri, column=1, value=target)
+            ws_cmd.cell(row=ri, column=2, value=cmd["name"])
+            ws_cmd.cell(row=ri, column=3, value=cmd["value"])
+
+        cmd_path = os.path.join(cmd_dir, f"{name}_cmd.xlsx")
+        wb_cmd.save(cmd_path)
+        log.info(f"Command xlsx: {cmd_path} ({len(_rec_buffer['commands'])} commands)")
+
+    # Clear buffer
+    _rec_buffer["raw_packets"] = []
+    _rec_buffer["commands"] = []
+
+
 # ─── WebSocket server ───────────────────────────────────────────────────────────
 
 CLIENTS = set()
 
 
+DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+
+
+def save_recording(recording_data):
+    """Save a recording JSON to the data/ folder, export xlsx for ML training, and update main.js."""
+    name = recording_data.get("scenario", "recording")
+    os.makedirs(DATA_DIR, exist_ok=True)
+    out_path = os.path.join(DATA_DIR, f"{name}.json")
+    with open(out_path, "w") as f:
+        json.dump(recording_data, f)
+    log.info(f"Recording saved: {out_path} ({len(recording_data.get('frames', []))} frames)")
+    # Export xlsx for ML training
+    try:
+        export_recording_xlsx(recording_data)
+    except Exception as e:
+        log.warning(f"xlsx export failed: {e}")
+    _rec_buffer["active"] = False
+    # Update main.js scenario lists so the recording appears in the dropdown
+    try:
+        _update_main_js()
+    except Exception as e:
+        log.warning(f"Failed to update main.js scenario lists: {e}")
+    return out_path
+
+
 async def handler(ws, target):
     """Per-client WebSocket handler: sends signals then streams frames."""
     CLIENTS.add(ws)
+    _rec_buffer["target"] = target
     log.info(f"Client connected ({len(CLIENTS)} total)")
+
+    # Listen for client messages (start/stop recording)
+    async def recv_loop():
+        try:
+            async for raw_msg in ws:
+                try:
+                    msg = json.loads(raw_msg)
+                    if msg.get("type") == "start_recording":
+                        _rec_buffer["active"] = True
+                        _rec_buffer["raw_packets"] = []
+                        _rec_buffer["commands"] = []
+                        log.info("Recording: buffering raw COSMOS data for xlsx export")
+                    elif msg.get("type") == "stop_recording":
+                        _rec_buffer["active"] = False
+                        log.info(f"Recording stopped: {len(_rec_buffer['raw_packets'])} packets buffered")
+                except json.JSONDecodeError:
+                    pass
+        except websockets.ConnectionClosed:
+            pass
+
+    recv_task = asyncio.create_task(recv_loop())
 
     try:
         # Send signal metadata
@@ -292,12 +452,27 @@ async def handler(ws, target):
         yaw_filter = YawFilter()
         t0 = time.monotonic()
         backoff = 1.0
+        prev_telemetry = None  # for duplicate detection
+        cmd_polling_enabled = True
+        # Seed with current command so we don't fire a stale command on connect
+        try:
+            seed = cosmos_rpc("get_cmd_time", [target])
+            last_cmd_name = seed[1]
+            last_cmd_time = (seed[2], seed[3])
+        except Exception:
+            last_cmd_name = None
+            last_cmd_time = None
 
         while True:
             try:
                 # Fetch raw COSMOS data (keep raw for ML scoring)
                 adcs_raw = cosmos_rpc("get_tlm_packet", [target, "ADCS_PACKET"])
                 eps_raw = cosmos_rpc("get_tlm_packet", [target, "EPS_PACKET"])
+
+                # Buffer raw packets for xlsx export (before duplicate filter)
+                if _rec_buffer["active"]:
+                    _rec_buffer["raw_packets"].append(("ADCS_PACKET", adcs_raw))
+                    _rec_buffer["raw_packets"].append(("EPS_PACKET", eps_raw))
 
                 # Build display frame with short keys
                 frame = {}
@@ -307,6 +482,13 @@ async def handler(ws, target):
                 for item_name, value, *_ in eps_raw:
                     if item_name in KEY_MAP:
                         frame[KEY_MAP[item_name]] = _num(value)
+
+                # Skip if telemetry hasn't changed (COSMOS returns cached packet)
+                telemetry_snapshot = tuple(sorted(frame.items()))
+                if telemetry_snapshot == prev_telemetry:
+                    await asyncio.sleep(0.01)  # 10ms poll — avoids busy-wait
+                    continue
+                prev_telemetry = telemetry_snapshot
 
                 t = round(time.monotonic() - t0, 2)
                 frame["t"] = t
@@ -327,6 +509,42 @@ async def handler(ws, target):
                 await ws.send(json.dumps({"type": "status", "cosmos": True, "msg": "Streaming"}))
                 backoff = 1.0  # reset on success
 
+                # Poll for new commands from COSMOS
+                if cmd_polling_enabled:
+                    try:
+                        cmd_result = cosmos_rpc("get_cmd_time", [target])
+                        # Returns [target_name, cmd_name, time_sec, time_usec]
+                        cmd_name = cmd_result[1]
+                        cmd_time = (cmd_result[2], cmd_result[3])
+                        if cmd_name != last_cmd_name or cmd_time != last_cmd_time:
+                            last_cmd_name = cmd_name
+                            last_cmd_time = cmd_time
+                            # Fetch parameter value via get_cmd_value (skip CCSDS/internal params)
+                            val_str = ""
+                            try:
+                                param_list = cosmos_rpc("get_cmd_param_list", [target, cmd_name])
+                                for param_entry in param_list:
+                                    param_name = param_entry[0]
+                                    if param_name.startswith(("CCSDS_", "PACKET_", "RECEIVED_")):
+                                        continue
+                                    try:
+                                        val = cosmos_rpc("get_cmd_value", [target, cmd_name, param_name])
+                                        val_str = str(val)
+                                    except Exception:
+                                        pass
+                                    break  # take first user param
+                            except Exception:
+                                pass
+                            await ws.send(json.dumps({
+                                "type": "command",
+                                "data": {"t": t, "name": cmd_name, "value": val_str},
+                            }))
+                            if _rec_buffer["active"]:
+                                _rec_buffer["commands"].append({"name": cmd_name, "value": val_str})
+                    except Exception as e:
+                        log.warning(f"Command polling unavailable: {e} — disabling")
+                        cmd_polling_enabled = False
+
             except (requests.RequestException, RuntimeError, ConnectionError) as e:
                 await ws.send(json.dumps({
                     "type": "status", "cosmos": False,
@@ -336,23 +554,102 @@ async def handler(ws, target):
                 backoff = min(backoff * 1.5, 10.0)
                 continue
 
-            await asyncio.sleep(1.0)  # 1 Hz poll rate
+            await asyncio.sleep(0.01)  # 10ms poll — up to ~100 Hz max
 
     except websockets.ConnectionClosed:
         pass
     finally:
+        recv_task.cancel()
         CLIENTS.discard(ws)
         log.info(f"Client disconnected ({len(CLIENTS)} total)")
+
+
+# ─── HTTP endpoint for saving recordings ──────────────────────────────────────
+
+async def handle_http_client(reader, writer):
+    """Handle a single HTTP request (POST /save_recording)."""
+    try:
+        # Read request line
+        request_line = await asyncio.wait_for(reader.readline(), timeout=5)
+        method, path, *_ = request_line.decode().split()
+
+        # Read headers
+        content_length = 0
+        while True:
+            line = await reader.readline()
+            if line == b"\r\n" or line == b"\n" or not line:
+                break
+            if line.lower().startswith(b"content-length:"):
+                content_length = int(line.split(b":")[1].strip())
+
+        if method == "POST" and path == "/save_recording" and content_length > 0:
+            body = await asyncio.wait_for(reader.readexactly(content_length), timeout=30)
+            recording = json.loads(body)
+            save_path = save_recording(recording)
+
+            response_body = json.dumps({"ok": True, "path": save_path}).encode()
+            writer.write(b"HTTP/1.1 200 OK\r\n")
+            writer.write(b"Content-Type: application/json\r\n")
+            writer.write(b"Access-Control-Allow-Origin: *\r\n")
+            writer.write(f"Content-Length: {len(response_body)}\r\n".encode())
+            writer.write(b"\r\n")
+            writer.write(response_body)
+        elif method == "POST" and path == "/delete_scenario" and content_length > 0:
+            body = await asyncio.wait_for(reader.readexactly(content_length), timeout=5)
+            msg = json.loads(body)
+            scenario_name = msg.get("name", "")
+            json_path = os.path.join(DATA_DIR, f"{scenario_name}.json")
+
+            # Only delete the JSON file — never touch xlsx source files
+            if os.path.isfile(json_path):
+                os.remove(json_path)
+                log.info(f"Deleted scenario JSON: {json_path}")
+                try:
+                    _update_main_js()
+                except Exception as e:
+                    log.warning(f"Failed to update main.js: {e}")
+                response_body = json.dumps({"ok": True, "name": scenario_name}).encode()
+            else:
+                response_body = json.dumps({"ok": False, "error": "File not found"}).encode()
+
+            writer.write(b"HTTP/1.1 200 OK\r\n")
+            writer.write(b"Content-Type: application/json\r\n")
+            writer.write(b"Access-Control-Allow-Origin: *\r\n")
+            writer.write(f"Content-Length: {len(response_body)}\r\n".encode())
+            writer.write(b"\r\n")
+            writer.write(response_body)
+        elif method == "OPTIONS":
+            # CORS preflight
+            writer.write(b"HTTP/1.1 204 No Content\r\n")
+            writer.write(b"Access-Control-Allow-Origin: *\r\n")
+            writer.write(b"Access-Control-Allow-Methods: POST, OPTIONS\r\n")
+            writer.write(b"Access-Control-Allow-Headers: Content-Type\r\n")
+            writer.write(b"\r\n")
+        else:
+            writer.write(b"HTTP/1.1 404 Not Found\r\n\r\n")
+
+        await writer.drain()
+    except Exception as e:
+        log.error(f"HTTP handler error: {e}")
+    finally:
+        writer.close()
+
+
+HTTP_PORT = 8766  # HTTP endpoint for saving recordings
 
 
 async def main(target, host, port):
     init_ml_models()
 
     log.info(f"Live telemetry server starting on ws://{host}:{port}")
+    log.info(f"Recording save endpoint on http://{host}:{HTTP_PORT}/save_recording")
     log.info(f"Target: {target}")
     log.info("Waiting for browser connections...")
 
-    async with websockets.serve(lambda ws: handler(ws, target), host, port):
+    # Start HTTP server for saving recordings
+    http_server = await asyncio.start_server(handle_http_client, host, HTTP_PORT)
+
+    async with websockets.serve(lambda ws: handler(ws, target), host, port, max_size=50 * 1024 * 1024):
         await asyncio.Future()  # run forever
 
 

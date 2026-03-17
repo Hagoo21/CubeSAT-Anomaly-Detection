@@ -16,6 +16,7 @@ each row only populates the columns belonging to its own packet type.
 We therefore filter by PACKET type before selecting features.
 """
 
+import json
 import os
 import warnings
 import pandas as pd
@@ -69,6 +70,21 @@ TELEMETRY_FILES = [
         "label": 0,
         "session": "baseline_magnetorquers",
     },
+    {
+        "path": os.path.join(BASELINE_DIR, "Base-Data-Coll-Constantly-Move-Sun_tlm.xlsx"),
+        "label": 0,
+        "session": "baseline_constantly_move_sun",
+    },
+    {
+        "path": os.path.join(BASELINE_DIR, "Base-Data-Coll-Move-Sun-90_tlm.xlsx"),
+        "label": 0,
+        "session": "baseline_move_sun_90",
+    },
+    {
+        "path": os.path.join(BASELINE_DIR, "sunfollowing_incremental_90_tlm.xlsx"),
+        "label": 0,
+        "session": "baseline_sunfollowing_inc90",
+    },
     # ── Anomalous sessions ────────────────────────────────────────────────
     {
         "path": os.path.join(ANOMALOUS_DIR, "Actuator-Data-Collection-OBC-Anomalies_tlm.xlsx"),
@@ -100,6 +116,39 @@ ANOMALY_WINDOWS = {
     ],
 }
 ANOMALY_WINDOW_BUFFER_S = 2.0  # extra trailing buffer for physical lag
+
+
+def _discover_recordings():
+    """Auto-discover UI recordings that have a _meta.json sidecar file.
+
+    Returns a list of file_info dicts compatible with TELEMETRY_FILES,
+    and registers any anomaly windows found in the sidecar.
+    """
+    discovered = []
+    for directory, default_label in [(BASELINE_DIR, 0), (ANOMALOUS_DIR, 1)]:
+        if not os.path.isdir(directory):
+            continue
+        for fname in sorted(os.listdir(directory)):
+            if not fname.endswith("_meta.json"):
+                continue
+            meta_path = os.path.join(directory, fname)
+            with open(meta_path) as f:
+                meta = json.load(f)
+            tlm_name = fname.replace("_meta.json", "_tlm.xlsx")
+            tlm_path = os.path.join(directory, tlm_name)
+            if not os.path.isfile(tlm_path):
+                continue
+            session = meta.get("session", fname.replace("_meta.json", ""))
+            discovered.append({
+                "path": tlm_path,
+                "label": meta.get("label", default_label),
+                "session": session,
+            })
+            # Register anomaly windows so _apply_anomaly_windows can use them
+            windows = meta.get("anomaly_windows")
+            if windows:
+                ANOMALY_WINDOWS[session] = [tuple(w) for w in windows]
+    return discovered
 
 
 def _apply_anomaly_windows(df: pd.DataFrame, session: str) -> pd.DataFrame:
@@ -236,6 +285,14 @@ def load_all_telemetry(verbose: bool = True) -> pd.DataFrame:
 
     frames = []
     for file_info in TELEMETRY_FILES:
+        df = _load_single_file(file_info)
+        frames.append(df)
+
+    # Auto-discover UI recordings with _meta.json sidecars
+    discovered = _discover_recordings()
+    for file_info in discovered:
+        if verbose:
+            print(f"  [auto-discovered] ", end="")
         df = _load_single_file(file_info)
         frames.append(df)
 

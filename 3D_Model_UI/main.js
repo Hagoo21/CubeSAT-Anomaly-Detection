@@ -1098,6 +1098,32 @@ function drawGraph(g, now = currentTime) {
     }
   }
 
+  // Manual-anomaly purple-band highlights
+  if (frames.length > 0) {
+    let bandStart = null;
+    for (let i = 0; i < frames.length; i++) {
+      const f = frames[i];
+      if (f.t > drawLimit) break;
+      const isManual = f.manual_anomaly === true;
+
+      if (isManual && bandStart === null) {
+        bandStart = f.t;
+      } else if (!isManual && bandStart !== null) {
+        const x1 = xOf(bandStart);
+        const x2 = xOf(frames[i - 1].t);
+        ctx.fillStyle = "rgba(147, 51, 234, 0.18)";
+        ctx.fillRect(x1, pad.t, x2 - x1, ph);
+        bandStart = null;
+      }
+    }
+    if (bandStart !== null) {
+      const x1 = xOf(bandStart);
+      const x2 = xOf(Math.min(drawLimit, frames[frames.length - 1].t));
+      ctx.fillStyle = "rgba(147, 51, 234, 0.18)";
+      ctx.fillRect(x1, pad.t, x2 - x1, ph);
+    }
+  }
+
   // Draw data line (only up to drawLimit)
   const gIdx = graphs.indexOf(g);
   ctx.strokeStyle = GRAPH_COLORS[gIdx % GRAPH_COLORS.length];
@@ -1278,9 +1304,20 @@ let speedIdx = 0;
 // Live mode state
 let liveMode = false;
 let liveWs = null;
-let liveFrames = [];          // rolling buffer, max 300 (5 min at 1 Hz)
+let liveFrames = [];          // rolling buffer, trimmed to ~5 min of data
+let liveHz = 1;               // measured live frequency (updated dynamically)
 let liveSignals = null;
 let liveConnected = false;
+
+// Recording state
+let isRecording = false;
+let recordedFrames = [];
+let recordedCommands = [];
+let recordingStartTime = 0;
+let recordedShapRegions = [];
+let recordingShapAccumulator = null;
+let manualAnomalyActive = false;  // is the anomaly button currently toggled on
+let hadManualAnomaly = false;     // was anomaly ever marked during this recording
 
 const scenarioSelect = document.getElementById("scenario-select");
 const playBtn = document.getElementById("play-btn");
@@ -1291,6 +1328,10 @@ const loading = document.getElementById("loading");
 const freqBadge = document.getElementById("freq-badge");
 const liveBtn = document.getElementById("live-btn");
 const liveStatus = document.getElementById("live-status");
+const recordBtn = document.getElementById("record-btn");
+const stopRecordBtn = document.getElementById("stop-record-btn");
+const deleteScenarioBtn = document.getElementById("delete-scenario-btn");
+const anomalyMarkBtn = document.getElementById("anomaly-mark-btn");
 const anomalyStatusEl = document.getElementById("anomaly-status");
 const anomalyScoresEl = document.getElementById("anomaly-scores");
 
@@ -1303,13 +1344,25 @@ function updateAnomalyStatus(frame) {
 // ─── Scenario Loading ──────────────────────────────────────────────────────────
 
 const BASELINE_SCENARIOS = [
-  "idle", "manual_clockwise", "manual_ccw",
-  "reaction_wheel", "magnetorquers", "charging",
+  "baseline_data_collection",
+  "charging",
+  "constantly_move_sun",
+  "idle",
+  "magnetorquers",
+  "manual_ccw",
+  "manual_clockwise",
+  "move_sun_90",
+  "reaction_wheel",
+  "sunfollowing_incremental_90",
 ];
 
 const ANOMALOUS_SCENARIOS = [
-  { value: "obc_anomaly", label: "OBC Anomaly" },
-  { value: "turntable_anomaly", label: "Turntable Anomaly" },
+  { value: "anomalous_step_up_down_hold", label: "Anomalous Step Up Down Hold" },
+  { value: "anomalous_step_up_dutycycle_hold", label: "Anomalous Step Up Dutycycle Hold" },
+  { value: "example", label: "Example" },
+  { value: "magnetorquers_anomaly_hold", label: "Magnetorquers Anomaly Hold" },
+  { value: "obc_anomalies", label: "Obc Anomalies" },
+  { value: "turntable_anomalies", label: "Turntable Anomalies" },
 ];
 
 // Populate scenario dropdown with optgroups
@@ -1334,6 +1387,7 @@ for (const s of ANOMALOUS_SCENARIOS) {
 
 scenarioSelect.addEventListener("change", async () => {
   const name = scenarioSelect.value;
+  deleteScenarioBtn.style.display = name ? "inline-block" : "none";
   if (!name) return;
 
   loading.classList.remove("hidden");
@@ -1370,6 +1424,39 @@ scenarioSelect.addEventListener("change", async () => {
     alert(`Failed to load "${name}": ${e.message}\nRun preprocess.py first.`);
   }
   loading.classList.add("hidden");
+});
+
+deleteScenarioBtn.addEventListener("click", () => {
+  const name = scenarioSelect.value;
+  if (!name) return;
+  if (!confirm(`Delete scenario "${name}"?\n\nThis only removes the JSON file — source xlsx files are never deleted.`)) return;
+
+  fetch("http://localhost:8766/delete_scenario", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  })
+    .then((resp) => resp.json())
+    .then((data) => {
+      if (data.ok) {
+        // Remove from dropdown
+        const opt = scenarioSelect.querySelector(`option[value="${name}"]`);
+        if (opt) opt.remove();
+        scenarioSelect.value = "";
+        deleteScenarioBtn.style.display = "none";
+        scenarioData = null;
+        currentTime = 0;
+        freqBadge.style.display = "none";
+        drawAllGraphs();
+        termClear();
+        termLog(termPrompt(`<span class="sys">Deleted scenario:</span> <span class="cmd-name">${name}</span>`));
+      } else {
+        termLog(termPrompt(`<span class="info">Delete failed: ${data.error}</span>`));
+      }
+    })
+    .catch(() => {
+      termLog(termPrompt(`<span class="info">Server unavailable — cannot delete</span>`));
+    });
 });
 
 // ─── Controls ──────────────────────────────────────────────────────────────────
@@ -1530,22 +1617,70 @@ function connectLive() {
       // Set up scenarioData to point to liveFrames so existing graph/interpolation code works
       scenarioData = {
         scenario: "live",
-        frequency_hz: 1,
+        frequency_hz: liveHz,
         signals: liveSignals,
         frames: liveFrames,
         commands: [],
       };
       populateGraphDropdowns();
       for (const g of graphs) g.view = null;
-      freqBadge.textContent = "1 Hz LIVE";
+      freqBadge.textContent = "LIVE";
       freqBadge.style.display = "inline";
     }
 
     if (msg.type === "frame") {
+      // Tag live frame with manual_anomaly (preserve ML anomaly_level as-is)
+      if (isRecording && manualAnomalyActive) {
+        msg.data.manual_anomaly = true;
+      }
+
       liveFrames.push(msg.data);
-      // Trim to 300 frames (5 min at 1 Hz)
-      if (liveFrames.length > 300) {
-        liveFrames.splice(0, liveFrames.length - 300);
+
+      // Buffer frame for recording (with time rebased to 0)
+      if (isRecording) {
+        const recFrame = { ...msg.data, t: msg.data.t - recordingStartTime };
+        if (manualAnomalyActive) recFrame.manual_anomaly = true;
+        recordedFrames.push(recFrame);
+        // Accumulate SHAP regions for recording
+        if (recFrame.anomaly_level === "HIGH" && recFrame.shap_top?.length > 0) {
+          if (!recordingShapAccumulator) {
+            recordingShapAccumulator = { start_t: recFrame.t, features: new Map() };
+          }
+          for (const feat of recFrame.shap_top) {
+            const existing = recordingShapAccumulator.features.get(feat.name) || { sum: 0, count: 0 };
+            existing.sum += feat.value;
+            existing.count += 1;
+            recordingShapAccumulator.features.set(feat.name, existing);
+          }
+        } else if (recordingShapAccumulator) {
+          const topFeatures = [...recordingShapAccumulator.features.entries()]
+            .map(([name, { sum, count }]) => ({ name, value: sum / count }))
+            .sort((a, b) => b.value - a.value)
+            .slice(0, 5);
+          recordedShapRegions.push({
+            start_t: recordingShapAccumulator.start_t,
+            end_t: recFrame.t,
+            top_features: topFeatures,
+          });
+          recordingShapAccumulator = null;
+        }
+      }
+
+      // Measure actual Hz from recent frames
+      if (liveFrames.length >= 2) {
+        const recent = liveFrames.slice(-Math.min(20, liveFrames.length));
+        const dt = recent[recent.length - 1].t - recent[0].t;
+        if (dt > 0) {
+          liveHz = Math.round((recent.length - 1) / dt);
+          if (scenarioData) scenarioData.frequency_hz = liveHz;
+          freqBadge.textContent = `${liveHz} Hz LIVE`;
+        }
+      }
+
+      // Trim to ~5 minutes of data based on actual rate
+      const maxFrames = Math.max(300, liveHz * 300);
+      if (liveFrames.length > maxFrames) {
+        liveFrames.splice(0, liveFrames.length - maxFrames);
       }
       currentTime = msg.data.t;
 
@@ -1588,6 +1723,21 @@ function connectLive() {
       }
     }
 
+    if (msg.type === "command") {
+      const cmd = msg.data;
+      if (scenarioData) scenarioData.commands.push(cmd);
+      if (isRecording) {
+        recordedCommands.push({ ...cmd, t: cmd.t - recordingStartTime });
+      }
+      sfxCommand();
+      termLog(
+        `<span class="ts">[${formatTime(cmd.t)}]</span> ` +
+        `<span class="prompt">CMD:</span> ` +
+        `<span class="cmd-name">${cmd.name}</span> ` +
+        `<span class="cmd-val">${cmd.value}</span>`
+      );
+    }
+
     if (msg.type === "status") {
       if (msg.cosmos) {
         setLiveStatus("connected", "LIVE");
@@ -1596,6 +1746,7 @@ function connectLive() {
         termLog(termPrompt(`<span class="info">${msg.msg}</span>`));
       }
     }
+
   };
 
   liveWs.onclose = () => {
@@ -1627,6 +1778,155 @@ function disconnectLive() {
   liveStatus.style.display = "none";
 }
 
+// ─── Recording ────────────────────────────────────────────────────────────────
+
+function startRecording() {
+  isRecording = true;
+  recordedFrames = [];
+  recordedCommands = [];
+  recordedShapRegions = [];
+  recordingShapAccumulator = null;
+  manualAnomalyActive = false;
+  hadManualAnomaly = false;
+  recordingStartTime = liveFrames.length > 0 ? liveFrames[liveFrames.length - 1].t : 0;
+  // Tell server to start buffering raw COSMOS data for xlsx export
+  if (liveWs && liveWs.readyState === WebSocket.OPEN) {
+    liveWs.send(JSON.stringify({ type: "start_recording" }));
+  }
+  recordBtn.classList.add("recording");
+  recordBtn.textContent = "\u23FA REC";
+  stopRecordBtn.style.display = "inline-block";
+  anomalyMarkBtn.style.display = "inline-block";
+  anomalyMarkBtn.classList.remove("active");
+  anomalyMarkBtn.textContent = "\u26A0 Anomaly";
+  termLog(termPrompt(`<span class="sys">Recording started</span>`));
+  termLog(termPrompt(`<span class="info">Click "Anomaly" to mark anomalous periods</span>`));
+}
+
+function stopRecording() {
+  isRecording = false;
+  // Tell server to stop buffering raw COSMOS data
+  if (liveWs && liveWs.readyState === WebSocket.OPEN) {
+    liveWs.send(JSON.stringify({ type: "stop_recording" }));
+  }
+  manualAnomalyActive = false;
+  recordBtn.classList.remove("recording");
+  recordBtn.textContent = "\u23FA Record";
+  stopRecordBtn.style.display = "none";
+  anomalyMarkBtn.style.display = "none";
+  anomalyMarkBtn.classList.remove("active");
+
+  if (recordedFrames.length === 0) {
+    termLog(termPrompt(`<span class="info">No frames recorded</span>`));
+    return;
+  }
+
+  // Close any open SHAP accumulator
+  if (recordingShapAccumulator && recordedFrames.length > 0) {
+    const lastT = recordedFrames[recordedFrames.length - 1].t;
+    const topFeatures = [...recordingShapAccumulator.features.entries()]
+      .map(([name, { sum, count }]) => ({ name, value: sum / count }))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 5);
+    recordedShapRegions.push({
+      start_t: recordingShapAccumulator.start_t,
+      end_t: lastT,
+      top_features: topFeatures,
+    });
+    recordingShapAccumulator = null;
+  }
+
+  // Measure frequency from recorded frames
+  const duration = recordedFrames[recordedFrames.length - 1].t - recordedFrames[0].t;
+  const measuredHz = duration > 0 ? Math.round((recordedFrames.length - 1) / duration) : 1;
+
+  // Auto-determine category based on whether anomaly was ever marked
+  const normalizedCategory = hadManualAnomaly ? "anomalous" : "baseline";
+
+  // Auto-name with timestamp
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const timestamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+  const defaultName = `recording_${timestamp}`;
+
+  const name = prompt("Name this recording:", defaultName);
+  if (!name) {
+    termLog(termPrompt(`<span class="info">Recording discarded</span>`));
+    return;
+  }
+
+  // Build JSON matching existing scenario format
+  const recording = {
+    scenario: name,
+    category: normalizedCategory,
+    frequency_hz: measuredHz,
+    signals: liveSignals ? JSON.parse(JSON.stringify(liveSignals)) : {},
+    frames: recordedFrames,
+    commands: recordedCommands,
+    shap_regions: recordedShapRegions,
+  };
+
+  // Save to server via HTTP POST
+  termLog(termPrompt(`<span class="sys">Saving recording...</span> <span class="cmd-name">${name}.json</span> <span class="info">(${normalizedCategory})</span>`));
+  termLog(termPrompt(`<span class="info">${recordedFrames.length} frames | ${formatTime(duration)} duration | ${measuredHz} Hz | ${recordedCommands.length} cmds</span>`));
+
+  fetch("http://localhost:8766/save_recording", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(recording),
+  })
+    .then((resp) => resp.json())
+    .then((data) => {
+      if (data.ok) {
+        termLog(termPrompt(`<span class="sys">Saved to data folder:</span> <span class="cmd-name">${data.path}</span>`));
+        // Add to dropdown immediately
+        const group = normalizedCategory === "anomalous" ? anomalousGroup : baselineGroup;
+        if (group && !scenarioSelect.querySelector(`option[value="${name}"]`)) {
+          const opt = document.createElement("option");
+          opt.value = name;
+          opt.textContent = name.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+          group.appendChild(opt);
+        }
+      }
+    })
+    .catch(() => {
+      // Fallback: browser download if server is unreachable
+      const blob = new Blob([JSON.stringify(recording)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${name}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      termLog(termPrompt(`<span class="info">Server unavailable — downloaded to browser instead</span>`));
+    });
+}
+
+recordBtn.addEventListener("click", () => {
+  if (isRecording) return; // use stop button instead
+  startRecording();
+});
+
+stopRecordBtn.addEventListener("click", () => {
+  if (!isRecording) return;
+  stopRecording();
+});
+
+anomalyMarkBtn.addEventListener("click", () => {
+  if (!isRecording) return;
+  manualAnomalyActive = !manualAnomalyActive;
+  if (manualAnomalyActive) {
+    hadManualAnomaly = true;
+    anomalyMarkBtn.classList.add("active");
+    anomalyMarkBtn.textContent = "\u26A0 ANOMALY ON";
+    termLog(termPrompt(`<span class="cmd-val">Anomaly marking ON</span>`));
+  } else {
+    anomalyMarkBtn.classList.remove("active");
+    anomalyMarkBtn.textContent = "\u26A0 Anomaly";
+    termLog(termPrompt(`<span class="info">Anomaly marking OFF</span>`));
+  }
+});
+
 liveBtn.addEventListener("click", () => {
   liveMode = !liveMode;
 
@@ -1645,10 +1945,17 @@ liveBtn.addEventListener("click", () => {
     termLog(termPrompt(`<span class="sys">Entering live telemetry mode...</span>`));
     termLog(termPrompt(`<span class="info">Connecting to ws://localhost:8765</span>`));
 
+    recordBtn.style.display = "inline-block";
+
     liveFrames = [];
     connectLive();
   } else {
-    // Exit live mode
+    // Exit live mode — stop recording if active
+    if (isRecording) stopRecording();
+    recordBtn.style.display = "none";
+    stopRecordBtn.style.display = "none";
+    anomalyMarkBtn.style.display = "none";
+
     sfxLiveOff();
     liveBtn.classList.remove("active");
     disconnectLive();

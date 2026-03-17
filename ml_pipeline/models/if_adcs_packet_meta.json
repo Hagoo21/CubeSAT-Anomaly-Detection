@@ -58,26 +58,26 @@
     "ADCS_SOLAR_ANGLE_ROLL_STD",
     "ADCS_SOLAR_ANGLE_DELTA"
   ],
-  "threshold": -0.418959,
-  "train_rows_normal": 2105,
-  "val_rows": 694,
-  "test_rows": 1163,
+  "threshold": -0.42147,
+  "train_rows_normal": 3322,
+  "val_rows": 1004,
+  "test_rows": 1685,
   "val_metrics": {
-    "auc": 0.4724,
-    "f1": 0.4514,
-    "precision": 0.2915,
+    "auc": 0.4963,
+    "f1": 0.3603,
+    "precision": 0.2197,
     "recall": 1.0,
-    "accuracy": 0.3905,
-    "threshold": -0.418959,
-    "n_rows": 694
+    "accuracy": 0.3386,
+    "threshold": -0.42147,
+    "n_rows": 1004
   },
   "test_metrics": {
-    "auc": 0.4874,
-    "f1": 0.4121,
-    "precision": 0.26,
-    "recall": 0.9923,
-    "accuracy": 0.3646,
-    "threshold": -0.418959,
-    "n_rows": 1163
+    "auc": 0.5554,
+    "f1": 0.317,
+    "precision": 0.1885,
+    "recall": 0.9964,
+    "accuracy": 0.289,
+    "threshold": -0.42147,
+    "n_rows": 1685
   }
 }

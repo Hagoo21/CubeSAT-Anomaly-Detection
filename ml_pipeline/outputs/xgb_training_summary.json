@@ -59,29 +59,29 @@
       "ADCS_SOLAR_ANGLE_ROLL_STD",
       "ADCS_SOLAR_ANGLE_DELTA"
     ],
-    "threshold": 0.81,
-    "best_iteration": 57,
-    "scale_pos_weight": 3.1278,
-    "train_rows": 2778,
-    "val_rows": 694,
-    "test_rows": 1163,
+    "threshold": 0.87,
+    "best_iteration": 72,
+    "scale_pos_weight": 4.7525,
+    "train_rows": 4021,
+    "val_rows": 1004,
+    "test_rows": 1685,
     "val_metrics": {
-      "auc": 0.9333,
-      "f1": 0.7679,
-      "precision": 0.7657,
-      "recall": 0.7701,
-      "accuracy": 0.8833,
-      "threshold": 0.81,
-      "n_rows": 694
+      "auc": 0.9456,
+      "f1": 0.7227,
+      "precision": 0.7588,
+      "recall": 0.6898,
+      "accuracy": 0.9014,
+      "threshold": 0.87,
+      "n_rows": 1004
     },
     "test_metrics": {
-      "auc": 0.8477,
-      "f1": 0.3365,
-      "precision": 0.4516,
-      "recall": 0.2682,
-      "accuracy": 0.7627,
-      "threshold": 0.81,
-      "n_rows": 1163
+      "auc": 0.9137,
+      "f1": 0.4464,
+      "precision": 0.573,
+      "recall": 0.3656,
+      "accuracy": 0.8499,
+      "threshold": 0.87,
+      "n_rows": 1685
     }
   },
   "EPS_PACKET": {
@@ -132,29 +132,29 @@
       "EPS_SOLAR_PANEL_2_OUTPUT_CURRENT_LOCAL_DEV",
       "EPS_BATTERY_CURRENT_LOCAL_DEV"
     ],
-    "threshold": 0.18,
-    "best_iteration": 20,
-    "scale_pos_weight": 3.0789,
-    "train_rows": 2843,
-    "val_rows": 712,
-    "test_rows": 1189,
+    "threshold": 0.1,
+    "best_iteration": 52,
+    "scale_pos_weight": 4.6999,
+    "train_rows": 4121,
+    "val_rows": 1031,
+    "test_rows": 1726,
     "val_metrics": {
-      "auc": 0.7643,
-      "f1": 0.5386,
-      "precision": 0.3832,
-      "recall": 0.9061,
-      "accuracy": 0.6053,
-      "threshold": 0.18,
-      "n_rows": 712
+      "auc": 0.8548,
+      "f1": 0.669,
+      "precision": 0.5067,
+      "recall": 0.9845,
+      "accuracy": 0.8177,
+      "threshold": 0.1,
+      "n_rows": 1031
     },
     "test_metrics": {
-      "auc": 0.4532,
-      "f1": 0.321,
-      "precision": 0.2255,
-      "recall": 0.5568,
-      "accuracy": 0.4592,
-      "threshold": 0.18,
-      "n_rows": 1189
+      "auc": 0.8034,
+      "f1": 0.5801,
+      "precision": 0.4319,
+      "recall": 0.8832,
+      "accuracy": 0.7845,
+      "threshold": 0.1,
+      "n_rows": 1726
     }
   },
   "OBC_PACKET": {
@@ -170,28 +170,28 @@
       "OBC_PROCESSOR_LOAD_DELTA"
     ],
     "threshold": 0.1,
-    "best_iteration": 129,
-    "scale_pos_weight": 3.1378,
-    "train_rows": 2793,
-    "val_rows": 699,
-    "test_rows": 1169,
+    "best_iteration": 118,
+    "scale_pos_weight": 4.6681,
+    "train_rows": 3826,
+    "val_rows": 959,
+    "test_rows": 1601,
     "val_metrics": {
-      "auc": 0.7477,
-      "f1": 0.5644,
-      "precision": 0.3932,
+      "auc": 0.7249,
+      "f1": 0.443,
+      "precision": 0.2845,
       "recall": 1.0,
-      "accuracy": 0.618,
+      "accuracy": 0.5464,
       "threshold": 0.1,
-      "n_rows": 699
+      "n_rows": 959
     },
     "test_metrics": {
-      "auc": 0.7535,
-      "f1": 0.5236,
-      "precision": 0.3546,
+      "auc": 0.7197,
+      "f1": 0.4025,
+      "precision": 0.2519,
       "recall": 1.0,
-      "accuracy": 0.5937,
+      "accuracy": 0.5159,
       "threshold": 0.1,
-      "n_rows": 1169
+      "n_rows": 1601
     }
   }
 }

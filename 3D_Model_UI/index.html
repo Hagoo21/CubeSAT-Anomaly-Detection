@@ -180,6 +180,68 @@
   #live-status.disconnected { background: #fce8e6; color: #c5221f; }
   #live-status.connecting { background: #fef7e0; color: #b06000; }
 
+  /* Record buttons */
+  #record-btn {
+    display: none;
+    background: #f8f9fa;
+    color: #d93025;
+    border: 1px solid #d0d4d8;
+    padding: 5px 12px;
+    border-radius: 4px;
+    font-size: 13px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  #record-btn:hover { border-color: #d93025; background: #fce8e6; }
+  #record-btn.recording {
+    background: #d93025;
+    color: #fff;
+    border-color: #d93025;
+    animation: live-pulse 1.5s infinite;
+  }
+  #stop-record-btn {
+    display: none;
+    background: #f8f9fa;
+    color: #333;
+    border: 1px solid #d0d4d8;
+    padding: 5px 12px;
+    border-radius: 4px;
+    font-size: 13px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  #stop-record-btn:hover { border-color: #d93025; background: #fce8e6; }
+  #anomaly-mark-btn {
+    display: none;
+    background: #f8f9fa;
+    color: #b06000;
+    border: 1px solid #d0d4d8;
+    padding: 5px 12px;
+    border-radius: 4px;
+    font-size: 13px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  #anomaly-mark-btn:hover { border-color: #b06000; background: #fef7e0; }
+  #anomaly-mark-btn.active {
+    background: #d93025;
+    color: #fff;
+    border-color: #d93025;
+    animation: anomaly-pulse 1s infinite;
+  }
+  #delete-scenario-btn {
+    display: none;
+    background: #f8f9fa;
+    color: #d93025;
+    border: 1px solid #d0d4d8;
+    padding: 5px 8px;
+    border-radius: 4px;
+    font-size: 13px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  #delete-scenario-btn:hover { border-color: #d93025; background: #fce8e6; }
+
   /* Anomaly status indicator */
   #anomaly-status {
     font-size: 12px;
@@ -376,7 +438,11 @@
       <optgroup label="Anomalous">
       </optgroup>
     </select>
+    <button id="delete-scenario-btn" title="Delete selected scenario">&#x1F5D1;</button>
     <button id="live-btn" class="ctrl">LIVE</button>
+    <button id="record-btn">&#x23FA; Record</button>
+    <button id="anomaly-mark-btn">&#x26A0; Anomaly</button>
+    <button id="stop-record-btn">&#x23F9; Stop</button>
     <button id="play-btn" class="ctrl">&#9654; Play</button>
     <button id="speed-btn" class="ctrl" data-speed="1">1x</button>
     <span id="freq-badge" style="font-size:12px;color:#1a73e8;background:#e8f0fe;padding:2px 10px;border-radius:10px;font-weight:600;display:none;"></span>
