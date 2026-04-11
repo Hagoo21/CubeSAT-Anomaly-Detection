@@ -10,7 +10,6 @@ env/
 .ipynb_checkpoints/
 
 # Data & output
-*.csv
 *.json
 *.log
 output/
